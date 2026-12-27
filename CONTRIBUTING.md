@@ -16,7 +16,7 @@ Develop shared CLI, policy and dashboard changes here first. Keep them in commit
 ## Release checklist
 
 1. Run `npm ci`, `npm run check` and `npm run verify`. Rebuild Blood with the pinned toolchain. Run `npm run ci -- run` on stable inputs. Require all six jobs to pass without reuse.
-2. Run `npm run release:pack -- <local-run-id>` for that exact artifact. The release task stages only the dashboard, Worker, Wasm and public package metadata. It creates the browser template archive and a separate installer that adds the CLI.
+2. Run `npm run release:pack -- <local-run-id>` for that exact artifact. The release task stages only the dashboard, Worker, Wasm and public package metadata. It creates the browser template archive and a separate installer that adds the CLI. The installer pins every indirect dependency from package-lock.json. npm ignores a lockfile inside an installed package, so ranges become exact dependencies and a package that needs a second version is bundled. Packing stops if a range cannot be locked.
 3. Test `npx --yes ./.output/release/create-branchline.tgz --check` outside the source installation. Test the template with a clean copy of deploy/, npm ci, npm run build and a local dry run. Compare both archives against the checked bundle. Review all staged files and third-party notices. Exclude operator state, data, logs and personal artifacts.
 4. Update release links, the template version and release notes together. Tag the reviewed commit. Publish create-branchline.tgz, studio.tgz and SHA256SUMS from the same build. Verify the public download and the template link. Keep released versions immutable.
 

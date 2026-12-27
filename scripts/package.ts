@@ -7,10 +7,11 @@ import {dirname,join} from 'node:path'
 import {build} from 'esbuild'
 import {pack} from './runner/transfer.ts'
 import {manifest} from './installer-options.ts'
-import {attempt,capture,io,required,runCli} from './runtime.ts'
+import {lockfile,lockInstaller,runtimePackages,stagingLock} from './installer-lock.ts'
+import {attempt,capture,childExit,io,required,runCli} from './runtime.ts'
 import {decodeRun} from '../shared/model.ts'
 
-const metadata=S.Struct({version:S.String,dependencies:S.Record(S.String,S.String),devDependencies:S.Record(S.String,S.String)})
+const metadata=S.Struct({version:S.String})
 const output='.output/release'
 const write=(path:string,bytes:string|Buffer)=>Effect.gen(function*(){
   yield* io(()=>mkdir(dirname(path),{recursive:true}))
@@ -32,7 +33,7 @@ runCli(Effect.scoped(Effect.gen(function*(){
   yield* required(/^local-[0-9a-f-]{36}$/.test(id),'Supply the run ID from npm run ci -- run.')
   const log=yield* read('.branchline/runs/'+id+'.json')
   const run=yield* attempt(()=>decodeRun(JSON.parse(log)))
-  const {version,dependencies,devDependencies}=yield* S.decodeUnknownEffect(S.fromJsonString(metadata))(yield* read('package.json'))
+  const {version}=yield* S.decodeUnknownEffect(S.fromJsonString(metadata))(yield* read('package.json'))
   const {artifact,files}=yield* pack()
   yield* required(run.id===id&&run.artifact===artifact&&run.state==='passed'&&run.jobs?.length===6&&
     run.jobs.every(j=>j.state==='passed'&&!j.reused)&&run.jobs[4].preview?.suites.every(s=>s.state==='passed'),
@@ -52,11 +53,17 @@ runCli(Effect.scoped(Effect.gen(function*(){
     }
   }
   const common={version,license:'MIT',type:'module',repository:'github:cardotrejos/branchline'}
-  const deps={...dependencies,...devDependencies}
-  const runtime=['alchemy','@alchemy.run/cloudflare','cf','@cloudflare/workers-auth','jose','effect','@effect/platform-node']
   yield* write(site+'/package.json',JSON.stringify({...common,name:'branchline-studio',private:true}))
-  yield* write(cli+'/package.json',JSON.stringify({...common,name:'branchline-installer',engines:{node:'>=24'},
-    bin:{branchline:'cli.mjs','create-branchline':'cli.mjs'},dependencies:Object.fromEntries(runtime.map(name=>[name,deps[name]]))},null,2))
+  const lock=yield* read('package-lock.json')
+  const source=yield* attempt(()=>JSON.parse(lock))
+  const locked=yield* lockInstaller(yield* S.decodeUnknownEffect(lockfile)(source),runtimePackages)
+  const installerPackage={...common,name:'branchline-installer',engines:{node:'>=24'},
+    bin:{branchline:'cli.mjs','create-branchline':'cli.mjs'},...locked}
+  yield* write(cli+'/package.json',JSON.stringify(installerPackage,null,2))
+  // npm checks every integrity hash here, then packs only bundleDependencies.
+  yield* write(cli+'/package-lock.json',JSON.stringify(stagingLock(source,installerPackage)))
+  const staged=yield* childExit('npm',['ci','--omit=optional','--ignore-scripts','--no-audit','--no-fund'],{cwd:cli,timeout:240_000})
+  yield* required(staged.code===0,'The installer dependencies do not match package-lock.json.')
   yield* io(()=>build({entryPoints:['scripts/install.ts'],outfile:cli+'/cli.mjs',platform:'node',target:'node24',
     packages:'external',format:'esm',bundle:true,banner:{js:'#!/usr/bin/env node'}}))
   const installer=yield* archive(cli,output+'/create-branchline.tgz')
