@@ -23,7 +23,7 @@ runCli(Effect.gen(function*(){
   const bytes=yield* io(()=>readFile(output))
   const compiled=yield* attempt(()=>new WebAssembly.Module(bytes))
   const exports=new WebAssembly.Instance(compiled).exports
-  yield* required(!WebAssembly.Module.imports(compiled).length&&['branchline','advance','receive','reconcile','github_event','github_retry','github_checks','github_focus','release','receipt_delay','rollout_delay','project_ci','approval','manifest_reuse', 'candidate', 'preview_lane', 'capacity'].every(name=>typeof exports[name]==='function'),
+  yield* required(!WebAssembly.Module.imports(compiled).length&&['branchline','advance','receive','reconcile','github_event','github_retry','github_checks', 'github_watch','github_focus','release','receipt_delay','rollout_delay','project_ci','approval','manifest_reuse', 'candidate', 'preview_lane', 'capacity'].every(name=>typeof exports[name]==='function'),
     'The Blood policy and scheduler must expose their ABI and require no host imports.')
   yield* io(()=>chmod(output,0o644))
   yield* io(()=>rename(output,'shared/engine.wasm'))

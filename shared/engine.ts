@@ -30,6 +30,9 @@ export type Lease={generation:number;phase:number}
 export type RefreshEvent=keyof typeof refreshCommands
 export type CoverageFacts={owned:boolean;known:boolean;fresh:boolean;changed:boolean;active:boolean;rotate:boolean;incomplete:boolean;force:boolean}
 
+export const watchGoals=['change','checks','review','approval','merged'] as const
+export type WatchGoal=typeof watchGoals[number]
+
 export function createEngine(module: WebAssembly.Module) {
   const instance = new WebAssembly.Instance(module)
   const call = instance.exports.branchline as (op: number, kind:number,a:number,b:number,c:number) => number
@@ -45,11 +48,12 @@ export function createEngine(module: WebAssembly.Module) {
   const capacity=instance.exports.capacity as (limit:number,used:number,seconds:number,read:number)=>number
   const manifest=instance.exports.manifest_reuse as (flags:number,matches:number,hits:number)=>number
   const approval=instance.exports.approval as (op:number,flags:number)=>number
+  const watch=instance.exports.github_watch as (goal:number,facts:number)=>number
   const project=instance.exports.project_ci as (op:number,flags:number)=>number
   const release=instance.exports.release as (message:number,facts:number,passed:number)=>number
   const receiptDelay=instance.exports.receipt_delay as (attempt:number)=>number
   const rolloutDelay=instance.exports.rollout_delay as (attempt:number)=>number
-  if(![call,transition,receive,reconcile,delivery,retry,summarize,focus,candidate,lane,capacity,manifest,approval,project,release,receiptDelay,rolloutDelay].every(f=>typeof f==='function'))
+  if(![call,transition,receive,reconcile,delivery,retry,summarize,watch,focus,candidate,lane,capacity,manifest,approval,project,release,receiptDelay,rolloutDelay].every(f=>typeof f==='function'))
     throw Error('Unsupported Blood engine. Rebuild with npm run blood.')
   function evaluate(op:number,flow:Workflow,a:number,b=0,c=0) {
     return call(op,flowId[flow],a,b,c)>>>0
@@ -97,6 +101,11 @@ export function createEngine(module: WebAssembly.Module) {
       const order=['failed','running','queued','unknown','canceled','passed','skipped'] as const
       const bits=order.reduce((mask,state,i)=>mask|(Number(states.includes(state))<<i),Number(incomplete)<<3)
       return (['unknown','failed','running','queued','canceled','passed','skipped'] as const)[summarize(bits)]
+    },
+    githubWatch(goal:WatchGoal,f:{changed:boolean;settled:boolean;failed:boolean;review:boolean;approval:boolean;merged:boolean;closed:boolean}){
+      const bits=Number(f.changed)|Number(f.settled)<<1|Number(f.failed)<<2|Number(f.review)<<3|
+        Number(f.approval)<<4|Number(f.merged)<<5|Number(f.closed)<<6
+      return watch(watchGoals.indexOf(goal),bits)
     },
     githubRetry(failures:number,minimum=0){return retry(failures,minimum)>>>0},
     refresh(lease:Lease,sender:number,event:RefreshEvent,facts:{expired?:boolean;conflict?:boolean;duplicate?:boolean;complete?:boolean}={}){

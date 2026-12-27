@@ -5,5 +5,5 @@ Package {
     deps: []
     caps: []
     test_caps: []
-    ffi: Ffi { symbols: ["branchline", "advance", "receive", "reconcile", "github_event", "github_retry", "github_checks", "github_focus", "release", "receipt_delay", "rollout_delay", "project_ci", "approval", "manifest_reuse", "candidate", "preview_lane", "capacity"] }
+    ffi: Ffi { symbols: ["branchline", "advance", "receive", "reconcile", "github_event", "github_retry", "github_checks", "github_watch", "github_focus", "release", "receipt_delay", "rollout_delay", "project_ci", "approval", "manifest_reuse", "candidate", "preview_lane", "capacity"] }
 }

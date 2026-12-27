@@ -106,3 +106,35 @@ test "GitHub retries are bounded and never precede the provider's deadline" {
     assert github_retry(5, 22) == 300
     assert github_retry(7, 1) == 0
 }
+
+// Local PR watch. A suite completion is a wake-up, not proof that CI passed.
+// Return 0 to keep waiting, 1 for success, 2 for failed CI, 3 for a closed PR.
+@export("github_watch")
+pub fn github_watch(goal: u32, facts: u32) -> u32 {
+    if goal == 0 {
+        if (facts & 1) != 0 { return 1 }
+        return 0
+    }
+    if goal == 1 && (facts & 2) != 0 {
+        if (facts & 4) != 0 { return 2 }
+        return 1
+    }
+    if goal == 2 && (facts & 8) != 0 { return 1 }
+    if goal == 3 && (facts & 16) != 0 { return 1 }
+    if goal == 4 && (facts & 32) != 0 { return 1 }
+    if (facts & 64) != 0 { return 3 }
+    0
+}
+
+test "watch waits for the requested state and cannot pass incomplete checks" {
+    assert github_watch(0, 0) == 0
+    assert github_watch(0, 1) == 1
+    assert github_watch(1, 4) == 0
+    assert github_watch(1, 2 | 4) == 2
+    assert github_watch(1, 2) == 1
+    assert github_watch(2, 8) == 1
+    assert github_watch(3, 8) == 0
+    assert github_watch(3, 16) == 1
+    assert github_watch(4, 64) == 3
+    assert github_watch(4, 64 | 32) == 1
+}

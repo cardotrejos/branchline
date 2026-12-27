@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "branchline": "scripts/branchline.ts"
+  },
   "engines": {
     "node": ">=22.19"
   },
   "scripts": {
+    "branchline": "node --import tsx scripts/branchline.ts",
+    "watch": "node --import tsx scripts/branchline.ts watch",
     "dev": "node --import tsx scripts/dev.ts",
     "sync": "node --import tsx scripts/sync.ts",
     "ci": "node --import tsx scripts/ci.ts",
