@@ -194,19 +194,14 @@ export class GithubStudio extends Workspace{
     return redirect('https://github.com/apps/'+app.slug+'/installations/new')
   })
 
-  protected readonly startLogin=Effect.fn('github.startLogin')({self:this},function*(this:GithubStudio,origin:string,next:string){
+  protected readonly startLogin=Effect.fn('github.startLogin')({self:this},function*(this:GithubStudio,origin:string,next:string,request:Request){
     const login=this.loginApp(origin)?.login
     check(login,409,'GitHub sign-in is unavailable. Use a passkey or an owner code.')
     const page=destination(origin,next)
     const state=random(),verifier=random()
     const hash=yield* binding(login,state,verifier)
     const authorize=yield* authorization(login,state,verifier)
-    this.ctx.storage.transactionSync(()=>{
-      this.rows('DELETE FROM tokens WHERE expires<=?',Date.now())
-      const {n}=this.rows<{n:number}>("SELECT COUNT(*) AS n FROM tokens WHERE kind GLOB 'login:*'")[0]
-      check(n<128,429,'Please wait before starting another sign-in.')
-      this.rows('INSERT INTO tokens VALUES(?,?,?)',hash,'login:'+page,Date.now()+600_000)
-    })
+    yield* this.rememberAnonymous(request,'github',hash,'login:'+page)
     return Response.json({authorize},{headers:loginHeaders(state,verifier)})
   })
   private readonly completeLogin=Effect.fn('github.completeLogin')({self:this},function*(this:GithubStudio,req:Request,url:URL){
