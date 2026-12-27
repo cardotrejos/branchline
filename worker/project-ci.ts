@@ -27,6 +27,7 @@ const waiting=(r:Run)=>r.state==='queued'&&r.review?.state==='waiting'
 const unresolved=(r:Run)=>r.intent?.state==='unknown'
 const active=(r:Run)=>r.source==='branchline'&&(r.state==='running'||r.state==='queued')
 const closed=(j:Job)=>!['running','queued'].includes(j.state)
+const pending=(c:Config,r:Run)=>!!(c.wake||c.branchWake&&r.branch===c.recipe.checkBranch)
 const nextSweep=()=>Date.now()+15*60_000
 // A push can wake only its configured lane. Keep each latest wake until
 // its exact ref has been reconciled, even if the other lane is occupied.
@@ -329,17 +330,37 @@ export class ProjectStudio extends GithubStudio {
     return engine.projectCI(op,{owned:!!p,enabled:c.enabled,matches:c.branch===p?.branch&&c.name===p?.name&&(!checks||branch===c.recipe.checkBranch),
       selected,checks,publish:c.recipe.deploy!=='off'&&this.readiness().deployer})
   }
-  // Reconcile signed pushes ahead of routine sweeps, even when another
-  // repository is building. At most one pending wakeup per configured ref.
+  // Read pending pushes for the bounded active queue in one query. Even a
+  // full queue has room to replace an obsolete ticket in its own slot.
+  private pendingBuilds(history:Run[]){
+    const builds=new Map(history.filter(r=>active(r)&&!r.intent&&!r.artifact&&!waiting(r)).map(r=>[r.projectId,r]))
+    const heads=new Map<string,Config>()
+    if(!builds.size)return heads
+    const rows=this.rows<{id:string;config:string}>(`SELECT id,config FROM project_ci
+      WHERE id IN (SELECT value FROM json_each(?)) AND
+      (json_extract(config,'$.wake')<>'' OR json_extract(config,'$.branchWake')<>'')
+      ORDER BY (json_extract(config,'$.wake')=''),due,id`,JSON.stringify([...builds.keys()]))
+    for(const {id,config} of rows){
+      const c:Config=JSON.parse(config)
+      if(pending(c,builds.get(id)!))heads.set(id,c)
+    }
+    return heads
+  }
+  private readyQueue(history:Run[]){
+    const pending=this.pendingBuilds(history)
+    return history.filter(r=>!!r.intent||!pending.has(r.projectId))
+  }
   private reconciling=false
   private readonly reconcileBatch=Effect.fn('ci.batch')({self:this},function*(this:ProjectStudio){
     if(this.reconciling)return
-    const busy=new Set(this.nativeRuns().filter(r=>active(r)&&!waiting(r)||unresolved(r)).map(r=>r.projectId))
-    const slots=Math.min(batchSize,queueLimit-busy.size)
-    if(slots<=0)return
-    const due=this.rows<{id:string}>(
-      "SELECT id FROM project_ci WHERE due<=? ORDER BY (json_extract(config,'$.wake')='' AND coalesce(json_extract(config,'$.branchWake'),'')=''),due,id LIMIT ?",
+    const history=this.nativeRuns()
+    const busy=new Set(history.filter(r=>active(r)&&!waiting(r)||unresolved(r)).map(r=>r.projectId))
+    const replacements=[...this.pendingBuilds(history).values()].filter(c=>c.due!==null&&c.due<=Date.now()).slice(0,batchSize)
+    const slots=Math.min(batchSize-replacements.length,queueLimit-history.filter(active).length)
+    const fresh=slots<=0?[]:this.rows<{id:string}>(
+      "SELECT id FROM project_ci WHERE due<=? ORDER BY (json_extract(config,'$.wake')=''),(coalesce(json_extract(config,'$.branchWake'),'')=''),due,id LIMIT ?",
       Date.now(),slots+busy.size).filter(row=>!busy.has(row.id)).slice(0,slots)
+    const due=[...replacements,...fresh]
     if(!due.length)return
     this.reconciling=true
     yield* Effect.forEach(due,({id})=>Effect.suspend(()=>{
@@ -355,13 +376,21 @@ export class ProjectStudio extends GithubStudio {
       this.ctx.storage.transactionSync(()=>this.pauseProject(c,'Review repository access and the default branch to resume.'))
       return
     }
+    const before=this.nativeRuns().filter(r=>r.projectId===c.id&&active(r))
     const branch=!c.wake&&c.branchWake&&c.recipe.checkBranch||c.branch
     const checks=branch!==c.branch
     const head=yield* currentProject(this.env,app,p,undefined,branch).pipe(Effect.timeout('20 seconds'),
       Effect.match({onFailure:e=>e instanceof GithubFailure?e:new GithubFailure('Project head timeout'),onSuccess:v=>v}))
     this.ctx.storage.transactionSync(()=>{
       const current=this.config(c.id)
-      if(!current||current.revision!==c.revision||current.wake!==c.wake||current.branchWake!==c.branchWake||current.due!==c.due)return
+      if(!current||current.revision!==c.revision||current.wake!==c.wake||current.branchWake!==c.branchWake||
+        current.due!==c.due||current.head!==c.head||current.branchHead!==c.branchHead||current.version!==c.version||
+        this.ciApp()?.id!==app.id)return
+      const history=this.nativeRuns()
+      const work=history.filter(active)
+      const local=work.filter(r=>r.projectId===c.id)
+      if(local.some(r=>r.intent||r.artifact||!before.some(old=>old.id===r.id))||
+        history.some(r=>r.projectId===c.id&&unresolved(r)))return
       if(head instanceof GithubFailure){
         if(checks&&head.operation==='Project head'&&head.status===404&&!head.minimum){
           this.storeConfig({...c,branchHead:'',branchWake:'',due:nextSweep(),error:'The selected branch is unavailable. The default pipeline remains active.'})
@@ -378,11 +407,25 @@ export class ProjectStudio extends GithubStudio {
         this.pauseProject(c,'Check the CI installation and default branch to resume.')
         return
       }
-      const work=this.nativeRuns().filter(active)
-      if(work.length>=queueLimit||work.some(r=>r.projectId===c.id&&!waiting(r)))return
-      const reserve=engine.release('claim',{trusted:true,current:true,active:false,seen:head.sha===(checks?c.branchHead:c.head)})
-      if(reserve==='build')this.queueProject(c,head.sha,'push',undefined,branch)
-      else this.storeConfig(afterRead(c,checks,head.sha),!!c.error)
+      const seen=head.sha===(checks?c.branchHead:c.head)
+      if(engine.release('claim',{trusted:true,current:true,active:false,seen})!=='build'){
+        this.storeConfig(afterRead(c,checks,head.sha),!!c.error)
+        return
+      }
+      const displaced=local.filter(r=>!checks||!waiting(r))
+      if(!displaced.length&&work.length>=queueLimit)return
+      if(!displaced.every(r=>engine.projectSupersedes({
+        trusted:c.recipe.onPush&&r.fingerprint===c.revision,changed:r.branch!==branch||r.sha!==head.sha,
+        sameRef:r.branch===branch,incomingDefault:!checks,checksOnly:!!r.checksOnly,reserved:!!r.intent||!!r.artifact
+      })))return
+      // Retire leases, approvals and seals in the same transaction that queues
+      // the freshly resolved head. An interrupted branch is still owed checks.
+      let next=c
+      for(const run of displaced){
+        this.stopProject(run,'Superseded by the latest commit on '+branch+'.',true)
+        if(run.branch!==branch)next={...next,branchHead:'',branchWake:next.branchWake||crypto.randomUUID()}
+      }
+      this.queueProject(next,head.sha,'push',undefined,branch)
     })
   })
   private readonly restoreOutput=Effect.fn('ci.restoreOutput')({self:this},function*(this:ProjectStudio,
@@ -429,14 +472,14 @@ export class ProjectStudio extends GithubStudio {
       this.ctx.storage.transactionSync(()=>this.stopProject(running,'Cloud runner lease expired. Review the target before retrying.'))
     }
     yield* this.reconcileBatch()
-    const candidate=this.capacity.next(this.nativeRuns(),policy)
+    const candidate=this.capacity.next(this.readyQueue(this.nativeRuns().filter(active)),policy)
     const config=candidate?.retryOf&&!candidate.review?this.config(candidate.projectId):undefined
     const reuse=candidate&&candidate.state==='queued'&&config?.recipe.reuse&&policy?
       yield* this.restoreOutput(candidate,config,policy):undefined
     return this.ctx.storage.transactionSync(():ProjectReply=>{
       const history=this.nativeRuns().filter(active)
       if(history.some(r=>r.state==='running'))return idle
-      const run=this.capacity.next(history,policy)
+      const run=this.capacity.next(this.readyQueue(history),policy)
       if(!run)return idle
       const c=this.config(run.projectId),p=this.owned(run.projectId)
       const recover=run.intent?.state==='reconciling'?run.artifact:undefined
@@ -573,6 +616,13 @@ export class ProjectStudio extends GithubStudio {
     if(!run||!run.jobs)return rejected
     const c=this.config(run.projectId)
     if(!c)return rejected
+    if(message.kind==='lease'){
+      if(run.state==='running'&&!run.intent&&!run.artifact&&pending(c,run)&&c.due!==null&&c.due<=Date.now())
+        yield* this.reconcileProject(c)
+      const fresh=this.nativeRuns().find(r=>r.id===run.id)
+      if(fresh?.state==='canceled')return {status:'superseded'} as const
+      return fresh?.state==='running'&&!fresh.intent&&!fresh.artifact&&c.enabled&&fresh.fingerprint===c.revision?ok:rejected
+    }
     if(message.kind==='receipt'&&run.state==='passed'&&this.releases().some(d=>d.runId===run.id&&
       d.id==='worker-'+message.receipt.version&&d.url===message.receipt.url)&&message.receipt.artifact===run.artifact)
       return {status:'recorded'} as const

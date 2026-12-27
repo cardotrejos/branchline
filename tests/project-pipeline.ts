@@ -150,9 +150,14 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal((yield* catalog()).pipeline?.latest?.state,'passed')
   assert.equal((yield* catalog()).pipeline?.live,null)
   assert.equal(decoded(yield* post({...manual,retryOf:id},202)).runId,retry.runId)
-  const push=(ref='refs/heads/main',key=randomUUID(),corrupt=false,project=1)=>
+  const readRun=Effect.fn('test.readRun')(function*(id:string){
+    const snapshot=checkArchive(yield* admin(origin,'/admin/export'))
+    assert.ok(!JSON.stringify(snapshot).includes('YQ=='),'sealed output leaked into export')
+    return snapshot.runs.find(r=>r.id===id)!
+  })
+  const push=(ref='refs/heads/main',key=randomUUID(),corrupt=false,project=1,after=ref==='refs/heads/main'?ci.head:ci.feature)=>
     ciDelivery(origin,'push',{installation:{id:ci.installation},repository:repo(project),
-      ref,after:ci.head,deleted:false},key,corrupt)
+      ref,after,deleted:false},key,corrupt)
   ci.head='c'.repeat(40)
   yield* push()
   assert.equal((yield* claim()).status,'idle')
@@ -173,11 +178,46 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal((yield* send({kind:'pass',id:firstDeploy.id})).status,'rejected')
   ci.head='e'.repeat(40)
   assert.equal((yield* promote(firstDeploy.id)).status,'superseded')
+  const building=(yield* claim()).ticket!
+  assert.equal(building.sha,ci.head)
+  assert.equal((yield* stepJob(building.id,0,'running')).status,'ok')
+  const lease=(id:string)=>send({kind:'lease',id})
+  // An old delivery is a hint. Only a fresh read of the ref may revoke a lease.
+  const old=randomUUID()
+  for(let n=0;n<2;n++){
+    yield* push(undefined,old,false,1,firstDeploy.sha)
+    assert.equal((yield* lease(building.id)).status,'ok')
+  }
+  ci.head='1'.repeat(40)
+  assert.equal((yield* push(undefined,randomUUID(),true)).status,401)
+  assert.equal((yield* lease(building.id)).status,'ok')
+  ci.failRef=true
+  yield* push()
+  assert.equal((yield* lease(building.id)).status,'ok')
+  assert.ok((yield* catalog()).ci?.configured?.error)
+  ci.failRef=false
+  ci.head='2'.repeat(40)
+  yield* push()
+  yield* push(undefined,randomUUID(),false,1,building.sha)
+  assert.equal((yield* lease(building.id)).status,'superseded')
+  assert.equal((yield* readRun(building.id)).state,'canceled')
   const third=(yield* claim()).ticket!
   assert.equal(third.sha,ci.head)
+  assert.notEqual(third.id,building.id)
+  assert.equal((yield* catalog()).ci?.configured?.error,null)
+  assert.equal((yield* send({kind:'checkout',id:building.id})).status,'rejected')
+  assert.equal((yield* stepJob(building.id,0,'failed')).status,'rejected')
+  assert.equal((yield* send({kind:'stop',id:building.id,reason:'Late stop.'})).status,'rejected')
+  assert.equal((yield* promote(building.id)).status,'rejected')
+  assert.equal((yield* promote(third.id)).status,'rejected')
   yield* confirm(third)
   assert.equal((yield* promote(third.id)).status,'ok')
   assert.equal((yield* promote(third.id)).status,'rejected')
+  // A reserved write still owns its receipt. A newer head must wait its turn.
+  ci.head='3'.repeat(40)
+  yield* push()
+  assert.equal((yield* claim()).status,'idle')
+  assert.equal((yield* readRun(third.id)).intent?.state,'reserved')
   const version=randomUUID(),url='https://bl-gh-1.sample.workers.dev'
   const receipt={kind:'receipt',id:third.id,receipt:{artifact,version,url}} as const
   assert.equal((yield* send(receipt)).status,'rejected')
@@ -190,6 +230,12 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal(deployed.ci?.configured?.target,url)
   assert.equal(deployed.pipeline?.live?.sha,third.sha)
   const {revision:updated}=deployed.ci!.configured!
+  const follow=(yield* claim()).ticket!
+  assert.equal(follow.sha,ci.head)
+  assert.equal(follow.previous,version)
+  yield* confirm(follow,2)
+  assert.equal((yield* promote(follow.id)).status,'rejected')
+  assert.equal((yield* catalog()).pipeline?.live?.sha,third.sha)
   const ref='refs/heads/feature/agent'
   const featureDelivery=randomUUID()
   yield* push(ref,featureDelivery)
@@ -211,6 +257,30 @@ suite(Effect.scoped(Effect.gen(function*(){
   yield* push(ref)
   assert.equal((yield* claim()).status,'idle')
   assert.equal((yield* catalog()).pipeline?.live?.sha,third.sha)
+  // Main takes the project slot, then checks resume on the interrupted ref.
+  ci.feature='5'.repeat(40)
+  yield* push(ref)
+  const interrupted=(yield* claim()).ticket!
+  assert.equal(interrupted.sha,ci.feature)
+  yield* push(undefined,randomUUID(),false,1,third.sha)
+  assert.equal((yield* lease(interrupted.id)).status,'ok')
+  ci.head='7'.repeat(40)
+  yield* push()
+  const main=(yield* claim()).ticket!
+  assert.equal(main.branch,'main')
+  assert.equal(main.sha,ci.head)
+  assert.equal((yield* readRun(interrupted.id)).state,'canceled')
+  assert.equal((yield* lease(interrupted.id)).status,'superseded')
+  assert.equal((yield* send({kind:'pass',id:interrupted.id})).status,'rejected')
+  assert.equal((yield* lease(main.id)).status,'ok')
+  yield* confirm(main,2)
+  const recheck=(yield* claim()).ticket!
+  assert.equal(recheck.branch,interrupted.branch)
+  assert.equal(recheck.sha,ci.feature)
+  assert.equal(recheck.recipe.deploy,'off')
+  yield* confirm(recheck)
+  assert.equal((yield* send({kind:'pass',id:recheck.id})).status,'ok')
+  assert.equal((yield* claim()).status,'idle')
   ci.head='d'.repeat(40)
   assert.equal((yield* push(undefined,randomUUID(),true)).status,401)
   yield* push('refs/heads/feat')
@@ -270,14 +340,9 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal(archive.releases?.length,2)
   // End-to-end reviewed releases. Only container process I/O and the public
   // providers are substituted. Reboot workerd across the durable boundaries.
-  const readRun=Effect.fn('test.readRun')(function*(id:string){
-    const snapshot=checkArchive(yield* admin(origin,'/admin/export'))
-    assert.ok(!JSON.stringify(snapshot).includes('YQ=='),'sealed output leaked into export')
-    return snapshot.runs.find(r=>r.id===id)!
-  })
-  const hold=Effect.fn('test.review')(function*(reuse=false){
+  const hold=Effect.fn('test.review')(function*(reuse=false,onPush=false){
     const id='gh-2'
-    const recipe={...checks,directory:'apps/site',deploy:'static',review:true,reuse,output:'dist'}
+    const recipe={...checks,directory:'apps/site',deploy:'static',review:true,reuse,onPush,output:'dist'}
     const revision=(yield* catalog(id)).ci!.configured!.revision
     const {runId}=decoded(yield* post({...enable,projectId:id,revision,sha:ci.head,recipe,publish:'bl-gh-2'},202))
     const calls=yield* server.tick(runId!,'hold')
@@ -305,6 +370,16 @@ suite(Effect.scoped(Effect.gen(function*(){
   ci.head='f'.repeat(40)
   yield* post(stale,409)
   assert.equal((yield* readRun(stale.id)).review?.state,'superseded')
+  const approvedBeforePush=yield* hold(false,true)
+  yield* post(approvedBeforePush,202)
+  ci.head='6'.repeat(40)
+  yield* push(undefined,randomUUID(),false,2)
+  const replacement=yield* send({kind:'claim',deployer:true,policy:'1'.repeat(64)})
+  assert.equal(replacement.ticket?.sha,ci.head)
+  assert.equal(replacement.bundle,undefined)
+  assert.equal((yield* readRun(approvedBeforePush.id)).review?.state,'superseded')
+  assert.equal((yield* promote(approvedBeforePush.id)).status,'rejected')
+  yield* send({kind:'stop',id:replacement.ticket!.id,reason:'New build requires its own approval.'})
   const expired=yield* hold()
   yield* server.alter(expired.id,'expire')
   yield* post(expired,409)
@@ -431,17 +506,24 @@ suite(Effect.scoped(Effect.gen(function*(){
   // Exercise the private RPC while another GitHub build owns the only slot.
   // Two distinct pushes and a redelivery per project must produce one run each.
   const projects=Array.from({length:projectCount},(_,i)=>i+3)
-  ci.repos=projects
+  ci.repos=[...projects,projectCount+4]
   const stop=(id:string)=>send({kind:'stop',id,reason:'End of the queue fixture.'})
-  let held=''
   for(const id of projects){
     const projectId='gh-'+id
     yield* post({...enable,projectId,sha:ci.head,recipe:{...checks,onPush:true}},202)
     const started=(yield* claim()).ticket!
     assert.equal(started.projectId,projectId)
-    if(id===projects.at(-1))held=started.id
-    else yield* stop(started.id)
+    yield* stop(started.id)
   }
+  yield* post({kind:'run',projectId:quiet,revision:bypass.revision},202)
+  const held=(yield* claim()).ticket!
+  assert.equal(held.projectId,quiet)
+  ci.head='b'.repeat(40)
+  yield* push(undefined,randomUUID(),false,projects[0])
+  assert.equal((yield* claim()).status,'idle')
+  const waiting=(yield* catalog('gh-'+projects[0])).pipeline!.latest!
+  assert.equal(waiting.state,'queued')
+  assert.equal(waiting.sha,ci.head)
   const before=ci.issues
   ci.head='8'.repeat(40)
   const burst=projects.flatMap(id=>{
@@ -457,15 +539,16 @@ suite(Effect.scoped(Effect.gen(function*(){
     yield* step(()=>r.text())
     times.push(performance.now()-start)
   }),{concurrency:5,discard:true})
-  const ticks=Math.ceil((projects.length-1)/8)
+  const ticks=Math.ceil(projects.length/8)
   for(let i=1;i<=ticks;i++){
     assert.equal((yield* claim()).status,'idle')
-    assert.equal(ci.issues-before,Math.min(8*i,projects.length-1))
+    assert.equal(ci.issues-before,Math.min(8*i,projects.length))
   }
-  yield* stop(held)
+  assert.equal((yield* readRun(waiting.ref.id)).state,'canceled')
+  assert.equal((yield* stop(held.id)).status,'ok')
   const pending=new Set(projects.map(id=>'gh-'+id))
   const depth=(yield* catalog('gh-'+projects[1])).ci!.capacity!
-  assert.equal(depth.waiting,projectCount-1)
+  assert.equal(depth.waiting,projectCount)
   assert.ok(depth.oldestMs>=0&&depth.active===0)
   for(const _ of projects){
     const ticket=(yield* claim()).ticket!

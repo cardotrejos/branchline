@@ -107,6 +107,31 @@ pub fn project_ci(op: u32, flags: u32) -> u32 {
     }
 }
 
+// Only a fresh read of a selected ref may displace work. A new default
+// head takes precedence over branch checks, never over a reserved write.
+@export("project_supersede")
+pub fn project_supersede(flags: u32) -> u32 {
+    let trusted = (flags & 1) != 0
+    let changed = (flags & 2) != 0
+    let same_ref = (flags & 4) != 0
+    let incoming_default = (flags & 8) != 0
+    let checks_only = (flags & 16) != 0
+    let reserved = (flags & 32) != 0
+    if !trusted || !changed || reserved { return 0 }
+    if same_ref || (incoming_default && checks_only) { return 1 }
+    0
+}
+
+test "only the selected head displaces unreserved work" {
+    assert project_supersede(7) == 1
+    assert project_supersede(27) == 1
+    assert project_supersede(39) == 0
+    assert project_supersede(59) == 0
+    assert project_supersede(3) == 0
+    assert project_supersede(5) == 0
+    assert project_supersede(6) == 0
+}
+
 test "a project push cannot grant checkout or publication" {
     assert project_ci(1, 15) == 1
     assert project_ci(1, 11) == 0

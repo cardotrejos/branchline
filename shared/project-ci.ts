@@ -81,6 +81,7 @@ export type ProjectPayload=typeof projectPayload.Type
 export const projectMessage=S.Union([
   S.Struct({kind:S.Literal('claim'),deployer:S.Boolean,policy:S.optional(sha256)}),
   S.Struct({kind:S.Literal('seal'),id:cloudId,bundle:projectPayload}),
+  S.Struct({kind:S.Literal('lease'),id:cloudId}),
   S.Struct({kind:S.Literal('checkout'),id:cloudId}),
   S.Struct({kind:S.Literal('step'),id:cloudId,job:jobSchema}),
   S.Struct({kind:S.Literal('pass'),id:cloudId}),

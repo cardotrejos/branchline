@@ -140,6 +140,15 @@ test('release and restoration authority stop at each missing fact and never repl
   }
 })
 
+test('only a trusted change to the same ref or a new default head can supersede a build before reservation',()=>{
+  for(let mask=0;mask<64;mask++){
+    const facts={trusted:!!(mask&1),changed:!!(mask&2),sameRef:!!(mask&4),
+      incomingDefault:!!(mask&8),checksOnly:!!(mask&16),reserved:!!(mask&32)}
+    assert.equal(engine.projectSupersedes(facts),facts.trusted&&facts.changed&&!facts.reserved&&
+      (facts.sameRef||facts.incomingDefault&&facts.checksOnly))
+  }
+})
+
 test('a daily cap only admits work when its entire lease fits',()=>{
   for(const limit of [960,1800,86400]){
     for(const used of [0,1,limit-961,limit-960,limit-959,limit,limit+1].filter(v=>v>=0)){
