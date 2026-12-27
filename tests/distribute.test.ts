@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect'
 import config from '../playwright.config.ts'
 import {createEngine} from '../shared/engine.ts'
 import {browserProjects} from '../shared/model.ts'
-import {withBrowserWorkers,casesDigest,sameCases,readCases,schedule,weights,listCases} from '../scripts/distribute.ts'
+import {withBrowserWorkers,casesDigest,sameCases,readCases,schedule,weights,listCases,previewMode} from '../scripts/distribute.ts'
 import {median} from '../scripts/benchmark.ts'
 import {run} from './runtime.ts'
 
@@ -53,4 +53,12 @@ test('only independent projects share the extra browser worker',()=>run(Effect.s
   assert.equal(config.workers,1)
   assert.deepEqual(config.projects?.map(p=>p.name).sort(),[...browserProjects].sort())
   assert.ok(config.projects?.every(p=>p.workers===1))
+})))
+
+test('normal previews use the calibrated plan and keep a one-worker control',()=>run(Effect.sync(()=>{
+  assert.equal(previewMode([]),'balanced')
+  assert.equal(previewMode(['--balanced']),previewMode([]))
+  assert.equal(previewMode(['--baseline']),'baseline')
+  const commands=withBrowserWorkers(schedule(engine,weights))
+  assert.deepEqual(commands.find(c=>c.lane.includes('test:integration'))?.lane,['test:integration'])
 })))

@@ -15,10 +15,12 @@ type Group=typeof groups[number]
 type Suite=typeof suites[number]
 export type Weights=Record<Group,number>
 export type Mode='baseline'|'balanced'
-// Milliseconds from a warm local rehearsal. The paired experiment replaces
-// these with its own baseline before it starts measuring either schedule.
-export const weights:Weights={'test:integration':27045,'test:github':24033,dashboard:14267,
-  'project-ci':5982,pipeline:3591,'sign-in':3325,install:1695,github:8502}
+export const previewMode=(args:readonly string[]):Mode=>args.includes('--baseline')?'baseline':'balanced'
+
+// One warm rehearsal, in milliseconds. Keep the plan fixed across regular
+// checks and benchmarks so the benchmark measures the plan we ship.
+export const weights:Weights={'test:integration':33733,'test:github':20344,dashboard:14065,
+  'project-ci':6790,pipeline:4429,'sign-in':3861,install:1695,github:8539}
 const browser=(name:Group):name is Project=>!name.startsWith('test:')
 export function schedule(engine:Engine,estimates:Weights){
   const loads:[number,number,number]=[0,0,0]
@@ -118,8 +120,8 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
     coverage,passed:report.suites.every(s=>s.state==='passed'),count:rows.length,digest:casesDigest(rows)}
 },Effect.scoped)
 
-export const distributedPreview=Effect.fn('preview.balanced')(function*(engine:Engine,silent=false){
-  return (yield* measure(engine,'balanced',yield* listCases(),weights,silent)).report
+export const runPreview=Effect.fn('preview.run')(function*(engine:Engine,mode:Mode,silent=false){
+  return (yield* measure(engine,mode,yield* listCases(),weights,silent)).report
 })
 
 // Run in one isolated checks-only builder, using the exact same package,
@@ -129,7 +131,7 @@ export const pairedPreview=Effect.fn('preview.pair')(function*(engine:Engine,sil
   const expected=yield* listCases()
   const first=yield* measure(engine,'baseline',expected,weights,silent)
   if(!first.passed)return first.report
-  const second=yield* measure(engine,'balanced',expected,first.durations,silent)
+  const second=yield* measure(engine,'balanced',expected,weights,silent)
   if(!second.passed)return second.report
   yield* required(first.coverage&&second.coverage&&first.digest===second.digest,'Browser case coverage changed.')
   const metrics=({wallMs,processMs}:typeof first)=>({wallMs,processMs})

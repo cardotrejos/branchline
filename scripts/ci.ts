@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import * as Effect from 'effect/Effect'
 import * as Console from 'effect/Console'
-import {attempt,capture,childExit,io,missing,runCli,stateDir} from './runtime.ts'
+import {attempt,capture,childExit,io,missing,required,runCli,stateDir} from './runtime.ts'
 import {mkdir,readFile,writeFile,readdir} from 'node:fs/promises'
 import {createEngine,executePlan,workflows} from '../shared/engine.ts'
 import type {Run} from '../shared/model.ts'
@@ -11,8 +11,7 @@ import {commands as steps} from '../shared/pipeline.ts'
 import {profileOf} from '../shared/profile.ts'
 import {readProfile,flag} from './profile.ts'
 import {follow,showPlan,targets,worktree} from './agent.ts'
-import {runSuites} from './suites.ts'
-import {distributedPreview} from './distribute.ts'
+import {previewMode,runPreview} from './distribute.ts'
 import {benchmark} from './benchmark.ts'
 import {showCandidate} from './candidate.ts'
 import {releaseDigest} from './artifact.ts'
@@ -40,7 +39,7 @@ const inputs=Effect.fn('ci.inputs')(function*(){
   const commit=yield* git('rev-parse','--verify','HEAD').pipe(Effect.orElseSucceed(()=>''))
   const names=yield* git('ls-files','-z','--cached','--others','--exclude-standard','--',
     'blood','scripts','runner','infra','alchemy.run.ts','worker','shared','src','tests','public','index.html','tsconfig.json','package.json','package-lock.json','cloudflare','vite.config.ts','playwright.config.ts')
-  const hash=createHash('sha256').update(JSON.stringify([commit,process.version,process.platform,process.arch,args.includes('--balanced'),steps,workflows.verify]))
+  const hash=createHash('sha256').update(JSON.stringify([commit,process.version,process.platform,process.arch,previewMode(args),steps,workflows.verify]))
   for(const name of names.split('\0').filter(Boolean).sort()){
     hash.update(name+'\0')
     const contents=yield* io(()=>readFile(name)).pipe(Effect.catchIf(missing,()=>Effect.succeed(undefined)))
@@ -55,7 +54,7 @@ const runCheck=Effect.fn('ci.job')(function*(index:number,engine:ReturnType<type
   if(!bin)return {ok:true,detail:'All required jobs passed.'}
   if(!json)yield* Console.log('→ '+workflows.verify[index])
   if(index===4){
-    const preview=yield* (args.includes('--balanced')?distributedPreview(engine,json):runSuites(json))
+    const preview=yield* runPreview(engine,previewMode(args),json)
     return {ok:preview.suites.every(s=>s.state==='passed'),preview,detail:'Integration, browser and GitHub suites.'}
   }
   return yield* childExit(bin,argv,{stdio:json?'ignore':'inherit',timeout:240000,
@@ -68,6 +67,7 @@ const runCheck=Effect.fn('ci.job')(function*(index:number,engine:ReturnType<type
 const print=(value:unknown)=>json?Console.log(JSON.stringify(value)):Console.table(value)
 
 runCli(Effect.gen(function*(){
+  yield* required(!args.includes('--balanced')||!args.includes('--baseline'),'Select a single preview mode.')
   const binary=yield* io(()=>readFile('shared/engine.wasm'))
   const engine=yield* attempt(()=>createEngine(new WebAssembly.Module(binary)))
   if(command==='benchmark')return yield* benchmark(engine,args,json,inputs)

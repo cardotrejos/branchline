@@ -13,6 +13,14 @@ Develop shared CLI, policy and dashboard changes here first. Keep them in commit
 - Keep repository, review and scheduling policy in [Blood](blood/). The checked-in Wasm file is sufficient for app development. To change policy, use [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and wasm-ld. Set BLOOD_WASM_LD if needed, run `npm run blood` and include the regenerated module.
 - Keep dashboards private. Do not add broader GitHub permissions to project sync. The runner test fixtures exercise additional workflows in isolation. Personal releases leave hosted builds and Git storage off.
 
+## Preview performance
+
+`npm run verify` and `npm run ci -- run` split browser projects across the three preview lanes. Blood assigns each group using measured durations. A browser-only lane can run two independent projects together. Each project keeps a single worker so tests that share state remain serial. The preview uses at most four simultaneous test workers across the three commands.
+
+Use `npm run preview:check -- --baseline` or `npm run ci -- run --baseline` to reproduce a failure with one browser worker. An explicit `--balanced` selects the default. Every schedule discovers the full inventory first and checks that each case passes exactly once.
+
+After building, run `npm run ci -- benchmark --pairs=5 --json` to compare the one-worker control with the default plan. The benchmark alternates execution order after warm-up. It checks the input fingerprint, bundle digest and browser case IDs before accepting a timing. Compare median wall times. The sum of command durations includes overlapping work.
+
 ## Release checklist
 
 1. Run `npm ci`, `npm run check` and `npm run verify`. Rebuild Blood with the pinned toolchain. Run `npm run ci -- run` on stable inputs. Require all six jobs to pass without reuse.
