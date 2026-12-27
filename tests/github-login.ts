@@ -139,4 +139,26 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal((yield* sessionRead()).status,401)
   assert.equal((yield* visit(origin+'/api/workspace',original)).status,200)
   console.log('S256, owner ID, cancellation, private links, single-use callback, strict sessions and logout passed.')
+
+  // Anonymous issuance must be bounded per initiator, before one visitor can
+  // reserve every passkey or OAuth slot for the workspace. Completed attempts
+  // above still count toward the visitor's issuance budget.
+  for(const [endpoint,payload] of [['auth/start',{}],['auth/github',{next:'/'}]] as const){
+    const statuses=yield* Effect.forEach(Array.from({length:40}),()=>request(endpoint,payload,false).pipe(
+      Effect.map(response=>response.status)),{concurrency:1})
+    assert.ok(statuses.includes(429),endpoint+' must limit a single anonymous initiator')
+    assert.ok(statuses.every(status=>status===200||status===429))
+  }
+  // UTF-8 bytes, not JS string length, are the input budget. Stream the body
+  // so Content-Length cannot reject it on behalf of the actual byte reader.
+  const oversized=new TextEncoder().encode(JSON.stringify({padding:'🙂'.repeat(40_000)}))
+  const streamed=yield* step(signal=>fetch(origin+'/api/auth/start',{method:'POST',signal,
+    headers:{'Content-Type':'application/json','X-Branchline':'1',Origin:origin},
+    body:new ReadableStream({start(controller){controller.enqueue(oversized);controller.close()}}),
+    duplex:'half'} as RequestInit&{duplex:'half'}))
+  assert.equal(streamed.status,413,'streamed bodies must enforce the actual UTF-8 byte budget')
+  const recovery=yield* admin<{code:string}>(origin,'/admin/ticket')
+  assert.equal((yield* request('auth/login',recovery,false)).status,200)
+  assert.equal((yield* visit(origin+'/api/workspace',original)).status,200)
+  console.log('Anonymous admission budgets, streamed byte limits and owner recovery passed.')
 })).pipe(Effect.timeout('60 seconds')))

@@ -6,6 +6,7 @@ import {base64url, importJWK, jwtVerify} from 'jose'
 import {generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse} from '@simplewebauthn/server'
 import type {AuthenticationResponseJSON, RegistrationResponseJSON} from '@simplewebauthn/server'
 import {check, digest, json, Problem, random, rpc, SqlStore} from './common'
+import {AdmissionDenied,admitAnonymous,requesterKey,type SignInMethod} from './auth-admission'
 import type {Env} from './common'
 
 const sessionName='__Host-branchline'
@@ -73,7 +74,17 @@ export class Access extends SqlStore {
     check(active<100,429,'Please wait before trying again.')
     this.rows('INSERT INTO tokens VALUES(?,?,?)',challenge,kind,Date.now()+120_000)
   }
-  protected readonly authorize=Effect.fn('auth.authorize')({self:this},function*(this:Access,path:string,url:URL,session:string|null,body:Record<string,unknown>){
+  protected readonly rememberAnonymous=Effect.fn('auth.rememberAnonymous')({self:this},function*(this:Access,
+    request:Request,method:SignInMethod,challenge:string,kind:string){
+    const requester=yield* requesterKey(request)
+    yield* Effect.try({
+      try:()=>this.ctx.storage.transactionSync(()=>admitAnonymous(
+        (statement,...values)=>this.rows(statement,...values),method,requester,challenge,kind,Date.now())),
+      catch:error=>error instanceof AdmissionDenied?new Problem(429,error.message):
+        error instanceof Error?error:Error('Could not remember the sign-in request.')
+    })
+  })
+  protected readonly authorize=Effect.fn('auth.authorize')({self:this},function*(this:Access,path:string,url:URL,session:string|null,body:Record<string,unknown>,request:Request){
     const rpID=url.hostname
     if(path==='/api/auth/setup'){
       const keys=buttonKeys(this.env)
@@ -98,7 +109,7 @@ export class Access extends SqlStore {
     }
     if(path==='/api/auth/start'){
       const options=yield* rpc(()=>generateAuthenticationOptions({rpID,userVerification:'required'}))
-      this.remember(options.challenge,'authentication')
+      yield* this.rememberAnonymous(request,'passkey',options.challenge,'authentication')
       return json(options)
     }
     if(path==='/api/auth/finish'){

@@ -17,6 +17,10 @@ import type {Env} from './common'
 import {checkTree,newProject,readProject} from './repositories'
 import {compare} from './review'
 import {runSchema,strict,type Pull} from '../shared/model'
+import {readBody} from './request-body'
+
+const requestText=(request:Request,maximum:number)=>readBody(request,maximum).pipe(
+  Effect.mapError(error=>new Problem(error.status,error.message)))
 
 const clean=S.Trim.check(S.isMinLength(1),S.isMaxLength(400))
 const text=S.Trim.check(S.isMaxLength(8000))
@@ -70,8 +74,8 @@ export class Studio extends PipelineStudio {
       check(source && URL.canParse(source) && isLoopback(new URL(source)) &&
         req.headers.get('Content-Type')?.startsWith('application/x-www-form-urlencoded') &&
         Number(req.headers.get('Content-Length')||9999)<512,403,'Use the studio sign-in command.')
-      const code=new URLSearchParams(yield* rpc(()=>req.text())).get('code')
-      const accepted=yield* this.authorize('/api/auth/login',url,null,{code})
+      const code=new URLSearchParams(yield* requestText(req,511)).get('code')
+      const accepted=yield* this.authorize('/api/auth/login',url,null,{code},req)
       return new Response(null,{status:303,headers:{location:'/', 'set-cookie':accepted.headers.get('set-cookie')!, 'cache-control':'no-store'}})
     }
     check(!req.headers.get('Origin') || req.headers.get('Origin')===url.origin,403,'Use the Branchline workspace.')
@@ -81,9 +85,7 @@ export class Studio extends PipelineStudio {
     const session=yield* this.fromCookie(req)
     if(!admin && !path.startsWith('/api/auth/')) check(local||session,401,'Sign in to open this workspace.')
     const max=admin?snapshotLimit:128*1024
-    check(Number(req.headers.get('content-length')??0)<=max,413,'Request too large.')
-    const raw=post?yield* rpc(()=>req.text()):''
-    check(raw.length<=max,413,'Request too large.')
+    const raw=post?yield* requestText(req,max):''
     if (admin) {
       yield* this.admin(req,url,raw)
       if(path==='/admin/branch-checks'&&post){
@@ -155,10 +157,10 @@ export class Studio extends PipelineStudio {
     if(path==='/api/auth/methods'&&!post)return json({github:!!this.loginAccess(url.origin).slug,...this.buttonStatus()})
     if(path==='/api/auth/github'&&post){
       const {next}=yield* S.decodeUnknownEffect(githubStart,strict)(parse(raw))
-      return yield* this.startLogin(url.origin,next)
+      return yield* this.startLogin(url.origin,next,req)
     }
     if(path.startsWith('/api/auth/')&&post){
-      const response=yield* this.authorize(path,url,session,parse(raw))
+      const response=yield* this.authorize(path,url,session,parse(raw),req)
       if(path==='/api/auth/logout'&&session)this.closeViews(session)
       if(path==='/api/auth/confirm')this.notifyViews()
       return response
