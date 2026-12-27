@@ -44,10 +44,30 @@ for(const method of ['passkey','github'] as const){
     assert.doesNotThrow(()=>start(method,'other'))
   }))))
 
+  test(method+' several busy networks cannot lock out a newcomer or cancel its challenge',()=>run(Effect.scoped(Effect.gen(function*(){
+    const {rows,start}=yield* fixture
+    const limit=method==='passkey'?100:128
+    const flood=()=>{
+      for(let n=0;n<8*24;n++){
+        try{start(method,'visitor-'+n%8)}catch(error){assert.ok(error instanceof AdmissionDenied)}
+      }
+    }
+    flood()
+    const owner=start(method,'owner')
+    flood()
+    assert.equal(rows('SELECT 1 FROM tokens WHERE id=?',owner).length,1)
+    assert.equal(Number(rows('SELECT COUNT(*) AS n FROM tokens')[0].n),limit*2)
+  }))))
+
   test(method+' global storage stays bounded across distinct requesters and recovers after expiry',()=>run(Effect.scoped(Effect.gen(function*(){
     const {rows,start}=yield* fixture
     const limit=method==='passkey'?100:128,ttl=method==='passkey'?120_000:600_000
-    for(let n=0;n<limit;n++)start(method,'requester-'+n)
+    const issued=Array.from({length:limit},(_,n)=>start(method,'requester-'+n))
+    // A newcomer replaces the oldest attempt. A network that already holds as
+    // many attempts as any other has to wait instead.
+    const newest=start(method,'another')
+    assert.equal(rows('SELECT 1 FROM tokens WHERE id IN (?,?)',issued[0],'start:'+issued[0]).length,0)
+    assert.equal(rows('SELECT 1 FROM tokens WHERE id IN (?,?)',issued[1],newest).length,2)
     assert.throws(()=>start(method,'another'),AdmissionDenied)
     assert.equal(Number(rows('SELECT COUNT(*) AS n FROM tokens')[0].n),limit*2)
     assert.doesNotThrow(()=>start(method,'requester-0',1000+ttl))
@@ -83,7 +103,10 @@ test('cookie and forwarded-header rotation cannot change a Cloudflare requester 
   assert.notEqual(yield* requesterKey(request('192.0.2.2')),key)
   assert.equal(yield* requesterKey(request()),yield* requesterKey(request(undefined,{'X-Forwarded-For':'198.51.100.3'})))
   assert.equal(yield* requesterKey(request('2001:db8:1234:5678::1')),yield* requesterKey(request('2001:0db8:1234:5678:ffff::2')))
-  assert.notEqual(yield* requesterKey(request('2001:db8:1234:5679::1')),yield* requesterKey(request('2001:db8:1234:5678::1')))
+  // One subscriber can hold a whole /48, so its subnets are not new visitors.
+  assert.equal(yield* requesterKey(request('2001:db8:1234:5679::1')),yield* requesterKey(request('2001:db8:1234:5678::1')))
+  assert.equal(yield* requesterKey(request('2001:db8:1234::1')),yield* requesterKey(request('2001:db8:1234:5678::1')))
+  assert.notEqual(yield* requesterKey(request('2001:db8:1235:5678::1')),yield* requesterKey(request('2001:db8:1234:5678::1')))
   assert.equal(yield* requesterKey(request('invalid')),yield* requesterKey(request()))
 })))
 
