@@ -7,6 +7,7 @@ import {projectTarget,projectTicket,projectReceipt,projectPayload,type ProjectMe
 import {currentDeployment,projectAddress,projectSettings,managedProject,soleVersion} from '../shared/project-target'
 import module from '../shared/engine.wasm'
 import {rpc} from './common'
+import {withBuildLease} from './project-lease'
 import {inspectSeal} from './seals'
 import {PipelineError,fail,requireCI,workspace,tools,cleanEnv,decode,messageFor,execute,rpcData} from './container'
 import type {RunnerEnv} from './runner'
@@ -31,17 +32,21 @@ const revoke=Effect.fn('ci.project.revoke')(function*(token:string){
 // Git receives its one-repository grant through the clone process environment
 // only. Revoke it before checkout, cleanly failing if GitHub cannot confirm.
 const checkout=Effect.fn('ci.project.checkout')(function*(env:RunnerEnv,c:Container,run:ProjectTicket){
-  const reply=yield* send(env,{kind:'checkout',id:run.id})
-  if(reply.status!=='ok'||!reply.credential)return yield* fail('GitHub access or the default branch changed.')
-  const token=reply.credential
-  const remote='https://github.com/'+run.owner+'/'+run.name+'.git'
-  const clone=yield* execute(c,['git','clone','--quiet','--no-checkout','--single-branch','--depth','1',
-    '--no-tags','--branch',run.branch,'--',remote,workspace],{cwd:'/workspace',
-    env:{...cleanEnv,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'3',
-      GIT_CONFIG_KEY_0:'http.extraHeader',GIT_CONFIG_VALUE_0:'Authorization: Basic '+btoa('x-access-token:'+token),
-      GIT_CONFIG_KEY_1:'credential.helper',GIT_CONFIG_VALUE_1:'',GIT_CONFIG_KEY_2:'http.followRedirects',GIT_CONFIG_VALUE_2:'false'}
-  }).pipe(Effect.onExit(exit=>exit._tag==='Failure'?revoke(token).pipe(Effect.ignore):Effect.void))
-  yield* revoke(token)
+  // Only the clone is interruptible between taking and retiring its grant.
+  const clone=yield* Effect.uninterruptibleMask(restore=>Effect.gen(function*(){
+    const reply=yield* send(env,{kind:'checkout',id:run.id})
+    if(reply.status!=='ok'||!reply.credential)return yield* fail('GitHub access or the default branch changed.')
+    const token=reply.credential
+    const remote='https://github.com/'+run.owner+'/'+run.name+'.git'
+    const result=yield* Effect.exit(restore(execute(c,['git','clone','--quiet','--no-checkout','--single-branch','--depth','1',
+      '--no-tags','--branch',run.branch,'--',remote,workspace],{cwd:'/workspace',
+      env:{...cleanEnv,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'3',
+        GIT_CONFIG_KEY_0:'http.extraHeader',GIT_CONFIG_VALUE_0:'Authorization: Basic '+btoa('x-access-token:'+token),
+        GIT_CONFIG_KEY_1:'credential.helper',GIT_CONFIG_VALUE_1:'',GIT_CONFIG_KEY_2:'http.followRedirects',GIT_CONFIG_VALUE_2:'false'}
+    })))
+    yield* revoke(token)
+    return yield* result
+  }))
   yield* requireCI(clone.ok,'Git could not read the selected default branch (exit '+clone.code+').')
   const head=yield* execute(c,['git','rev-parse','--verify','HEAD'])
   yield* requireCI(head.ok&&head.stdout.trim()===run.sha,'GitHub advanced before checkout. Start a new run.')
@@ -99,11 +104,13 @@ export const buildProject=Effect.fn('ci.project.build')(function*(env:RunnerEnv,
     }
     return bundle?'Checks passed. Sealed output ready for Alchemy.':'Checks passed. Deployments are off.'
   })
-  const jobs=yield* executePlan(engine,'project',i=>Effect.gen(function*(){
+  const build=executePlan(engine,'project',i=>Effect.gen(function*(){
     yield* report(env,run.id,{name:workflows.project[i],state:'running',duration:null,steps:[]})
     return yield* task(i).pipe(Effect.match({onSuccess:detail=>({ok:true,detail}),
       onFailure:e=>({ok:false,detail:e instanceof PipelineError?e.message:'The step timed out or could not finish.'})}))
   }),[],32,job=>report(env,run.id,job))
+  const jobs=yield* withBuildLease(build,send(env,{kind:'lease',id:run.id})).pipe(
+    Effect.catchTag('BuildLeaseEnded',()=>fail('The project build lease ended.')))
   yield* requireCI(jobs.length===6&&jobs.every(j=>j.state==='passed'),'A prerequisite failed.')
   return {bundle:bundle as ProjectPayload|null}
 })

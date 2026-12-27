@@ -49,11 +49,12 @@ export function createEngine(module: WebAssembly.Module) {
   const manifest=instance.exports.manifest_reuse as (flags:number,matches:number,hits:number)=>number
   const approval=instance.exports.approval as (op:number,flags:number)=>number
   const watch=instance.exports.github_watch as (goal:number,facts:number)=>number
+  const supersede=instance.exports.project_supersede as (flags:number)=>number
   const project=instance.exports.project_ci as (op:number,flags:number)=>number
   const release=instance.exports.release as (message:number,facts:number,passed:number)=>number
   const receiptDelay=instance.exports.receipt_delay as (attempt:number)=>number
   const rolloutDelay=instance.exports.rollout_delay as (attempt:number)=>number
-  if(![call,transition,receive,reconcile,delivery,retry,summarize,watch,focus,candidate,lane,capacity,manifest,approval,project,release,receiptDelay,rolloutDelay].every(f=>typeof f==='function'))
+  if(![call,transition,receive,reconcile,delivery,retry,summarize,watch,focus,candidate,lane,capacity,manifest,approval,project,supersede,release,receiptDelay,rolloutDelay].every(f=>typeof f==='function'))
     throw Error('Unsupported Blood engine. Rebuild with npm run blood.')
   function evaluate(op:number,flow:Workflow,a:number,b=0,c=0) {
     return call(op,flowId[flow],a,b,c)>>>0
@@ -76,6 +77,10 @@ export function createEngine(module: WebAssembly.Module) {
       approved?:boolean;waiting?:boolean;reserved?:boolean}){
       return approval({seal:1,decide:2,reserve:3,restore:4}[message],Number(f.eligible)|Number(f.current)<<1|
         Number(f.fresh)<<2|Number(f.sealed)<<3|Number(!!f.approved)<<4|Number(!!f.waiting)<<5|Number(!!f.reserved)<<6)===1
+    },
+    projectSupersedes(f:{trusted:boolean;changed:boolean;sameRef:boolean;incomingDefault:boolean;checksOnly:boolean;reserved:boolean}){
+      return supersede(Number(f.trusted)|Number(f.changed)<<1|Number(f.sameRef)<<2|
+        Number(f.incomingDefault)<<3|Number(f.checksOnly)<<4|Number(f.reserved)<<5)===1
     },
     projectCI(message:keyof typeof projectMessages,f:{owned:boolean;enabled:boolean;matches:boolean;
       pushes?:boolean;selected?:boolean;publish?:boolean;checks?:boolean}){
