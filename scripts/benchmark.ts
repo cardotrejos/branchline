@@ -2,7 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Console from 'effect/Console'
 import type {Engine} from '../shared/engine.ts'
 import {suites} from '../shared/model.ts'
-import {casesDigest,listCases,measure,schedule,type Mode} from './distribute.ts'
+import {casesDigest,listCases,measure,schedule,weights,type Mode} from './distribute.ts'
 import {releaseDigest} from './artifact.ts'
 import {flag} from './profile.ts'
 import {required} from './runtime.ts'
@@ -24,7 +24,7 @@ export const benchmark=Effect.fn('ci.benchmark')(function*(engine:Engine,args:st
   const proof=casesDigest(expected)
   const warm=yield* measure(engine,'baseline',expected,undefined,json)
   yield* required(warm.passed&&warm.coverage,'Warm-up failed. Check the preview and Playwright inventory.')
-  const estimates=warm.durations
+  const estimates=weights
   const preflight=yield* measure(engine,'balanced',expected,estimates,json)
   yield* required(preflight.passed&&preflight.coverage,'The split did not pass every required test exactly once.')
   const samples:{pair:number;mode:Mode;wallMs:number;processMs:number;tests:number;digest:string;

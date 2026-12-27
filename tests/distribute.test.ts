@@ -2,9 +2,10 @@ import {strict as assert} from 'node:assert'
 import {test} from 'node:test'
 import {readFileSync} from 'node:fs'
 import * as Effect from 'effect/Effect'
+import config from '../playwright.config.ts'
 import {createEngine} from '../shared/engine.ts'
 import {browserProjects} from '../shared/model.ts'
-import {casesDigest,sameCases,readCases,schedule,weights} from '../scripts/distribute.ts'
+import {withBrowserWorkers,casesDigest,sameCases,readCases,schedule,weights,listCases,previewMode} from '../scripts/distribute.ts'
 import {median} from '../scripts/benchmark.ts'
 import {run} from './runtime.ts'
 
@@ -31,4 +32,33 @@ test('the comparison rejects missing, duplicate, skipped, retried or broken case
   for(const actual of [rows.slice(1),[rows[0],rows[0]],fixture(1),fixture(0,'skipped'),fixture(0,'failed'),[],
     [...rows,rows[0]],[{...rows[0],id:'replaced'},rows[1]]])assert.ok(!sameCases(rows,actual))
   assert.ok(!sameCases([],[]))
+})))
+
+test('preview discovery includes the installed browser projects and rejects runner errors',()=>run(Effect.gen(function*(){
+  const inventory=yield* listCases()
+  assert.deepEqual(new Set(inventory.map(row=>row.project)),new Set(browserProjects))
+  assert.ok(inventory.some(row=>row.project==='install'))
+  assert.throws(()=>readCases(JSON.stringify({suites:[],errors:[{message:'worker exited'}]})))
+})))
+
+test('only independent projects share the extra browser worker',()=>run(Effect.sync(()=>{
+  const lanes=schedule(engine,weights)
+  const plan=withBrowserWorkers(lanes)
+  assert.deepEqual(plan.map(p=>p.lane),lanes)
+  assert.equal(plan.reduce((total,p)=>total+p.workers,0),4)
+  assert.ok(plan.find(p=>p.workers===2)!.lane.every(name=>!name.startsWith('test:')))
+  const budgets=(...groups:Parameters<typeof withBrowserWorkers>[0])=>withBrowserWorkers(groups).map(p=>p.workers)
+  assert.deepEqual(budgets(['test:github','dashboard','github'],['pipeline'],[]),[1,1,1])
+  assert.deepEqual(budgets(['project-ci','sign-in'],['dashboard','github'],['test:integration','test:github']),[2,1,1])
+  assert.equal(config.workers,1)
+  assert.deepEqual(config.projects?.map(p=>p.name).sort(),[...browserProjects].sort())
+  assert.ok(config.projects?.every(p=>p.workers===1))
+})))
+
+test('normal previews use the calibrated plan and keep a one-worker control',()=>run(Effect.sync(()=>{
+  assert.equal(previewMode([]),'balanced')
+  assert.equal(previewMode(['--balanced']),previewMode([]))
+  assert.equal(previewMode(['--baseline']),'baseline')
+  const commands=withBrowserWorkers(schedule(engine,weights))
+  assert.deepEqual(commands.find(c=>c.lane.includes('test:integration'))?.lane,['test:integration'])
 })))

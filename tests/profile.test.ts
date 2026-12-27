@@ -90,9 +90,10 @@ test('an ambiguous revision cannot resolve to the wrong attempt',()=>run(Effect.
 
 test('shards are nested under the browser span and cannot inflate job time',()=>{
   const shards=[{projects:['dashboard','github'],tests:11,state:'passed',readyMs:0,startMs:0,elapsedMs:1700},
-    {projects:['pipeline','project-ci','sign-in'],tests:6,state:'failed',readyMs:0,startMs:100,elapsedMs:2900}]
+    {projects:['pipeline','project-ci','sign-in','install'],tests:7,state:'failed',readyMs:0,startMs:100,elapsedMs:2900}]
   const parse=(items:typeof shards)=>readPreview('BRANCHLINE_PREVIEW_V1='+JSON.stringify({...report,
     suites:report.suites.map(s=>s.name==='test:e2e'?{...s,state:'failed',shards:items}:s)}))
+  assert.equal(parse([shards[0],{...shards[1],projects:shards[1].projects.slice(0,-1)}]),undefined)
   assert.equal(parse([shards[0],shards[0]]),undefined)
   assert.equal(parse([{...shards[0],elapsedMs:3001},shards[1]]),undefined)
   const r={...fixture(),state:'failed' as const}

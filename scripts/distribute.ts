@@ -15,10 +15,12 @@ type Group=typeof groups[number]
 type Suite=typeof suites[number]
 export type Weights=Record<Group,number>
 export type Mode='baseline'|'balanced'
-// Milliseconds from a warm local rehearsal. The paired experiment replaces
-// these with its own baseline before it starts measuring either schedule.
-export const weights:Weights={'test:integration':27045,'test:github':24033,dashboard:14267,
-  'project-ci':5982,pipeline:3591,'sign-in':3325,github:8502}
+export const previewMode=(args:readonly string[]):Mode=>args.includes('--baseline')?'baseline':'balanced'
+
+// One warm rehearsal, in milliseconds. Keep the plan fixed across regular
+// checks and benchmarks so the benchmark measures the plan we ship.
+export const weights:Weights={'test:integration':33733,'test:github':20344,dashboard:14065,
+  'project-ci':6790,pipeline:4429,'sign-in':3861,install:1695,github:8539}
 const browser=(name:Group):name is Project=>!name.startsWith('test:')
 export function schedule(engine:Engine,estimates:Weights){
   const loads:[number,number,number]=[0,0,0]
@@ -31,9 +33,16 @@ export function schedule(engine:Engine,estimates:Weights){
   }
   return lanes
 }
+// Leave Blood's assignments intact. Give one lane that starts with independent
+// browser projects a second slot. Even with multiple eligible lanes this adds
+// at most one worker across the entire preview.
+export function withBrowserWorkers(lanes:readonly Group[][]){
+  const extra=lanes.findIndex(lane=>lane.length>1&&lane.every(browser))
+  return lanes.map((lane,index)=>({lane,workers:index===extra?2 as const:1 as const}))
+}
 const testRow=S.Struct({projectName:S.Literals(browserProjects),expectedStatus:S.String,status:S.String,
   results:S.Array(S.Struct({status:S.String,duration:S.Number,retry:S.Number}))})
-const listing=S.Struct({suites:S.Array(S.Unknown)})
+const listing=S.Struct({suites:S.Array(S.Unknown),errors:S.optional(S.Array(S.Unknown).check(S.isMaxLength(0)))})
 const section=S.Struct({suites:S.optional(S.Array(S.Unknown)),specs:S.Array(S.Struct({
   id:S.NonEmptyString,tests:S.Array(testRow)}))})
 export type Case={id:string;project:Project;ms:number;ok:boolean}
@@ -58,7 +67,7 @@ export function sameCases(expected:readonly Case[],actual:readonly Case[]){
   return !!ids.size&&expected.length===ids.size&&actual.length===ids.size&&actual.every(row=>row.ok&&ids.delete(row.id))
 }
 export const listCases=Effect.fn('preview.discover')(function*(){
-  const raw=yield* capture('node_modules/.bin/playwright',['test','--list','--reporter=json'])
+  const raw=yield* capture('node_modules/.bin/playwright',['test','--list','--forbid-only','--reporter=json'])
   const rows=yield* attempt(()=>readCases(raw))
   yield* required(browserProjects.every(project=>rows.some(t=>t.project===project))&&new Set(rows.map(t=>t.id)).size===rows.length,
     'Review missing or duplicated Playwright projects before distributing the suite.')
@@ -70,15 +79,15 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
   const root=yield* Effect.acquireRelease(io(()=>mkdtemp(join(tmpdir(),'branchline-shards-'))),
     dir=>io(()=>rm(dir,{force:true,recursive:true})).pipe(Effect.orDie))
   const epoch=Date.now(),begin=performance.now(),now=()=>Math.round(performance.now()-begin)
-  const launch=Effect.fn('preview.launch')(function*(name:Suite,projects:Project[]=[],lane=0){
+  const launch=Effect.fn('preview.launch')(function*(name:Suite,projects:Project[]=[],lane=0,workers:1|2=1){
     const startMs=now()
     const path=join(root,'tests-'+lane+'.json')
-    const args=name==='test:e2e'?['--','--reporter=line,json','--output='+join(root,'out-'+lane),
+    const args=name==='test:e2e'?['--','--forbid-only','--workers='+workers,'--reporter=line,json','--output='+join(root,'out-'+lane),
       ...(mode==='baseline'?[]:projects.map(p=>'--project='+p))]:[]
     const ok=yield* childExit('npm',['run',name,...args],{timeout:220_000,stdio:silent?'ignore':'inherit',
       env:{...process.env,...(projects.length?{PLAYWRIGHT_JSON_OUTPUT_FILE:path,PLAYWRIGHT_JSON_ONLY_FAILURES:'0'}:{})}
     }).pipe(Effect.match({onFailure:()=>false,onSuccess:r=>r.code===0}))
-    const rows=projects.length?yield* io(()=>readFile(path,'utf8')).pipe(Effect.flatMap(raw=>attempt(()=>readCases(raw))),
+    const rows=projects.length?yield* io(signal=>readFile(path,{encoding:'utf8',signal})).pipe(Effect.flatMap(raw=>attempt(()=>readCases(raw))),
       Effect.orElseSucceed(()=>[] as Case[])):[]
     const complete=ok&&(!projects.length||sameCases(expected.filter(r=>projects.includes(r.project)),rows))
     const result:Measure={name,state:complete?'passed':'failed',projects,rows,elapsedMs:now()-startMs,startMs,readyMs:0}
@@ -86,11 +95,11 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
     return result
   })
   const measured=mode==='baseline'?yield* Effect.forEach(suites,name=>launch(name,name==='test:e2e'?[...browserProjects]:[]),
-    {concurrency:2}):(yield* Effect.forEach(schedule(engine,estimates),(lane,index)=>Effect.gen(function*(){
+    {concurrency:2}):(yield* Effect.forEach(withBrowserWorkers(schedule(engine,estimates)),({lane,workers},index)=>Effect.gen(function*(){
       const results:Measure[]=[]
       for(const name of lane)if(!browser(name))results.push(yield* launch(name))
       const group=lane.filter(browser)
-      if(group.length)results.push(yield* launch('test:e2e',group,index))
+      if(group.length)results.push(yield* launch('test:e2e',group,index,workers))
       return results
     }),{concurrency:3})).flat()
   const wallMs=now()
@@ -111,8 +120,8 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
     coverage,passed:report.suites.every(s=>s.state==='passed'),count:rows.length,digest:casesDigest(rows)}
 },Effect.scoped)
 
-export const distributedPreview=Effect.fn('preview.balanced')(function*(engine:Engine,silent=false){
-  return (yield* measure(engine,'balanced',yield* listCases(),weights,silent)).report
+export const runPreview=Effect.fn('preview.run')(function*(engine:Engine,mode:Mode,silent=false){
+  return (yield* measure(engine,mode,yield* listCases(),weights,silent)).report
 })
 
 // Run in one isolated checks-only builder, using the exact same package,
@@ -122,7 +131,7 @@ export const pairedPreview=Effect.fn('preview.pair')(function*(engine:Engine,sil
   const expected=yield* listCases()
   const first=yield* measure(engine,'baseline',expected,weights,silent)
   if(!first.passed)return first.report
-  const second=yield* measure(engine,'balanced',expected,first.durations,silent)
+  const second=yield* measure(engine,'balanced',expected,weights,silent)
   if(!second.passed)return second.report
   yield* required(first.coverage&&second.coverage&&first.digest===second.digest,'Browser case coverage changed.')
   const metrics=({wallMs,processMs}:typeof first)=>({wallMs,processMs})
