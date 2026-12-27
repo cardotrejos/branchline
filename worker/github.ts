@@ -74,6 +74,10 @@ export class GithubStudio extends Workspace{
     const app=this.loginApp(origin)
     return {available:this.cloud&&!!this.registration(),slug:app?.login.slug??null,lastUsed:stamp(app?.used??null)}
   }
+  protected override alternateSignIn(origin:string){
+    const app=this.loginApp(origin)
+    return {github:!!app,proven:!!app?.used}
+  }
   private state():State|null{
     const row=this.rows<{state:string}>('SELECT state FROM github_app')[0]
     return row?JSON.parse(row.state):null

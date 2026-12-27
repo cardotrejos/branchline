@@ -48,6 +48,8 @@ Agrega `--check` para comprobar el paquete sin conectarte a Cloudflare, `--plan`
 
 En **Settings**, pulsa **Add a passkey** antes de cerrar sesión. En **Project sync** escribe tu usuario personal de GitHub y pulsa **Connect GitHub**. Crea la App privada y elige **Only select repositories**. Al terminar, abre **Overview**. Puedes activar el inicio de sesión con GitHub mediante una segunda App privada sin permisos sobre repositorios.
 
+Para añadir o quitar un passkey debes haber iniciado sesión en los últimos 10 minutos o verificar tu identidad de nuevo. Si pierdes un dispositivo, quita su passkey y pulsa **Sign out other sessions** en **Settings → Workspace access**.
+
 La App de sincronización tiene acceso de solo lectura a metadatos y resultados de CI. No solicita permiso para leer código ni escribir en GitHub. Esta versión deja fuera los repositorios de organizaciones, el alojamiento Git y los ejecutores de CI.
 
 [Actualización, recuperación y eliminación](install.md) · [Licencia MIT](../LICENSE)

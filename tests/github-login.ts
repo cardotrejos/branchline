@@ -1,7 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as S from 'effect/Schema'
 import {strict as assert} from 'node:assert'
-import {appRegistration,githubAccess,githubAuthorization,signInMethods} from '../shared/connection.ts'
+import {appRegistration,githubAccess,githubAuthorization,passkeyAccess,signInMethods} from '../shared/connection.ts'
 import {strict} from '../shared/model.ts'
 import {githubProvider,owner} from './github-provider.ts'
 import {localServer} from './local-server.ts'
@@ -16,6 +16,8 @@ suite(Effect.scoped(Effect.gen(function*(){
     Effect.flatMap(S.decodeUnknownEffect(signInMethods,strict)))
   const info=()=>request('github/sign-in').pipe(Effect.flatMap(r=>step(()=>r.json())),
     Effect.flatMap(S.decodeUnknownEffect(githubAccess,strict)))
+  const recovery=()=>request('passkeys').pipe(Effect.flatMap(r=>step(()=>r.json())),
+    Effect.flatMap(S.decodeUnknownEffect(passkeyAccess,strict)),Effect.map(({github,removable})=>({github,removable})))
   const visit=(url:string,cookie='')=>step(signal=>fetch(url,{signal,headers:{Cookie:cookie},redirect:'manual'}))
   const registers='github/sign-in/register'
   const setup=Effect.fn('test.appRegistration')(function*(identity:boolean){
@@ -111,6 +113,8 @@ suite(Effect.scoped(Effect.gen(function*(){
   state.loginDown=true
   rejected(yield* visit(unavailable.url,unavailable.cookie),'provider')
   assert.equal((yield* info()).lastUsed,null)
+  // A registered App that never signed the owner in is not a way back.
+  assert.deepEqual(yield* recovery(),{github:true,removable:false})
   state.loginDown=false
   state.viewer={...owner,login:'renamed-owner'}
   const current=yield* begin()
@@ -131,6 +135,7 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal((yield* sessionRead()).status,200)
   assert.equal((yield* visit(origin+'/api/workspace')).status,401)
   assert.ok((yield* info()).lastUsed)
+  assert.deepEqual(yield* recovery(),{github:true,removable:true})
   privateFields(yield* admin(origin,'/admin/status'))
   privateFields(yield* admin(origin,'/admin/export'))
   const logout=yield* step(signal=>fetch(origin+'/api/auth/logout',{signal,method:'POST',body:'{}',
@@ -157,8 +162,8 @@ suite(Effect.scoped(Effect.gen(function*(){
     body:new ReadableStream({start(controller){controller.enqueue(oversized);controller.close()}}),
     duplex:'half'} as RequestInit&{duplex:'half'}))
   assert.equal(streamed.status,413,'streamed bodies must enforce the actual UTF-8 byte budget')
-  const recovery=yield* admin<{code:string}>(origin,'/admin/ticket')
-  assert.equal((yield* request('auth/login',recovery,false)).status,200)
+  const ticket=yield* admin<{code:string}>(origin,'/admin/ticket')
+  assert.equal((yield* request('auth/login',ticket,false)).status,200)
   assert.equal((yield* visit(origin+'/api/workspace',original)).status,200)
   console.log('Anonymous admission budgets, streamed byte limits and owner recovery passed.')
 })).pipe(Effect.timeout('60 seconds')))
