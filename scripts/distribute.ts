@@ -18,7 +18,7 @@ export type Mode='baseline'|'balanced'
 // Milliseconds from a warm local rehearsal. The paired experiment replaces
 // these with its own baseline before it starts measuring either schedule.
 export const weights:Weights={'test:integration':27045,'test:github':24033,dashboard:14267,
-  'project-ci':5982,pipeline:3591,'sign-in':3325,github:8502}
+  'project-ci':5982,pipeline:3591,'sign-in':3325,install:1695,github:8502}
 const browser=(name:Group):name is Project=>!name.startsWith('test:')
 export function schedule(engine:Engine,estimates:Weights){
   const loads:[number,number,number]=[0,0,0]
@@ -33,7 +33,7 @@ export function schedule(engine:Engine,estimates:Weights){
 }
 const testRow=S.Struct({projectName:S.Literals(browserProjects),expectedStatus:S.String,status:S.String,
   results:S.Array(S.Struct({status:S.String,duration:S.Number,retry:S.Number}))})
-const listing=S.Struct({suites:S.Array(S.Unknown)})
+const listing=S.Struct({suites:S.Array(S.Unknown),errors:S.optional(S.Array(S.Unknown).check(S.isMaxLength(0)))})
 const section=S.Struct({suites:S.optional(S.Array(S.Unknown)),specs:S.Array(S.Struct({
   id:S.NonEmptyString,tests:S.Array(testRow)}))})
 export type Case={id:string;project:Project;ms:number;ok:boolean}
@@ -58,7 +58,7 @@ export function sameCases(expected:readonly Case[],actual:readonly Case[]){
   return !!ids.size&&expected.length===ids.size&&actual.length===ids.size&&actual.every(row=>row.ok&&ids.delete(row.id))
 }
 export const listCases=Effect.fn('preview.discover')(function*(){
-  const raw=yield* capture('node_modules/.bin/playwright',['test','--list','--reporter=json'])
+  const raw=yield* capture('node_modules/.bin/playwright',['test','--list','--forbid-only','--reporter=json'])
   const rows=yield* attempt(()=>readCases(raw))
   yield* required(browserProjects.every(project=>rows.some(t=>t.project===project))&&new Set(rows.map(t=>t.id)).size===rows.length,
     'Review missing or duplicated Playwright projects before distributing the suite.')
@@ -73,12 +73,12 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
   const launch=Effect.fn('preview.launch')(function*(name:Suite,projects:Project[]=[],lane=0){
     const startMs=now()
     const path=join(root,'tests-'+lane+'.json')
-    const args=name==='test:e2e'?['--','--reporter=line,json','--output='+join(root,'out-'+lane),
+    const args=name==='test:e2e'?['--','--forbid-only','--reporter=line,json','--output='+join(root,'out-'+lane),
       ...(mode==='baseline'?[]:projects.map(p=>'--project='+p))]:[]
     const ok=yield* childExit('npm',['run',name,...args],{timeout:220_000,stdio:silent?'ignore':'inherit',
       env:{...process.env,...(projects.length?{PLAYWRIGHT_JSON_OUTPUT_FILE:path,PLAYWRIGHT_JSON_ONLY_FAILURES:'0'}:{})}
     }).pipe(Effect.match({onFailure:()=>false,onSuccess:r=>r.code===0}))
-    const rows=projects.length?yield* io(()=>readFile(path,'utf8')).pipe(Effect.flatMap(raw=>attempt(()=>readCases(raw))),
+    const rows=projects.length?yield* io(signal=>readFile(path,{encoding:'utf8',signal})).pipe(Effect.flatMap(raw=>attempt(()=>readCases(raw))),
       Effect.orElseSucceed(()=>[] as Case[])):[]
     const complete=ok&&(!projects.length||sameCases(expected.filter(r=>projects.includes(r.project)),rows))
     const result:Measure={name,state:complete?'passed':'failed',projects,rows,elapsedMs:now()-startMs,startMs,readyMs:0}

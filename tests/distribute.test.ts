@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import * as Effect from 'effect/Effect'
 import {createEngine} from '../shared/engine.ts'
 import {browserProjects} from '../shared/model.ts'
-import {casesDigest,sameCases,readCases,schedule,weights} from '../scripts/distribute.ts'
+import {casesDigest,sameCases,readCases,schedule,weights,listCases} from '../scripts/distribute.ts'
 import {median} from '../scripts/benchmark.ts'
 import {run} from './runtime.ts'
 
@@ -31,4 +31,11 @@ test('the comparison rejects missing, duplicate, skipped, retried or broken case
   for(const actual of [rows.slice(1),[rows[0],rows[0]],fixture(1),fixture(0,'skipped'),fixture(0,'failed'),[],
     [...rows,rows[0]],[{...rows[0],id:'replaced'},rows[1]]])assert.ok(!sameCases(rows,actual))
   assert.ok(!sameCases([],[]))
+})))
+
+test('preview discovery includes the installed browser projects and rejects runner errors',()=>run(Effect.gen(function*(){
+  const inventory=yield* listCases()
+  assert.deepEqual(new Set(inventory.map(row=>row.project)),new Set(browserProjects))
+  assert.ok(inventory.some(row=>row.project==='install'))
+  assert.throws(()=>readCases(JSON.stringify({suites:[],errors:[{message:'worker exited'}]})))
 })))
