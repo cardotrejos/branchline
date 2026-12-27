@@ -31,6 +31,13 @@ export function schedule(engine:Engine,estimates:Weights){
   }
   return lanes
 }
+// Leave Blood's assignments intact. Give one lane that starts with independent
+// browser projects a second slot. Even with multiple eligible lanes this adds
+// at most one worker across the entire preview.
+export function withBrowserWorkers(lanes:readonly Group[][]){
+  const extra=lanes.findIndex(lane=>lane.length>1&&lane.every(browser))
+  return lanes.map((lane,index)=>({lane,workers:index===extra?2 as const:1 as const}))
+}
 const testRow=S.Struct({projectName:S.Literals(browserProjects),expectedStatus:S.String,status:S.String,
   results:S.Array(S.Struct({status:S.String,duration:S.Number,retry:S.Number}))})
 const listing=S.Struct({suites:S.Array(S.Unknown),errors:S.optional(S.Array(S.Unknown).check(S.isMaxLength(0)))})
@@ -70,10 +77,10 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
   const root=yield* Effect.acquireRelease(io(()=>mkdtemp(join(tmpdir(),'branchline-shards-'))),
     dir=>io(()=>rm(dir,{force:true,recursive:true})).pipe(Effect.orDie))
   const epoch=Date.now(),begin=performance.now(),now=()=>Math.round(performance.now()-begin)
-  const launch=Effect.fn('preview.launch')(function*(name:Suite,projects:Project[]=[],lane=0){
+  const launch=Effect.fn('preview.launch')(function*(name:Suite,projects:Project[]=[],lane=0,workers:1|2=1){
     const startMs=now()
     const path=join(root,'tests-'+lane+'.json')
-    const args=name==='test:e2e'?['--','--forbid-only','--reporter=line,json','--output='+join(root,'out-'+lane),
+    const args=name==='test:e2e'?['--','--forbid-only','--workers='+workers,'--reporter=line,json','--output='+join(root,'out-'+lane),
       ...(mode==='baseline'?[]:projects.map(p=>'--project='+p))]:[]
     const ok=yield* childExit('npm',['run',name,...args],{timeout:220_000,stdio:silent?'ignore':'inherit',
       env:{...process.env,...(projects.length?{PLAYWRIGHT_JSON_OUTPUT_FILE:path,PLAYWRIGHT_JSON_ONLY_FAILURES:'0'}:{})}
@@ -86,11 +93,11 @@ export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:M
     return result
   })
   const measured=mode==='baseline'?yield* Effect.forEach(suites,name=>launch(name,name==='test:e2e'?[...browserProjects]:[]),
-    {concurrency:2}):(yield* Effect.forEach(schedule(engine,estimates),(lane,index)=>Effect.gen(function*(){
+    {concurrency:2}):(yield* Effect.forEach(withBrowserWorkers(schedule(engine,estimates)),({lane,workers},index)=>Effect.gen(function*(){
       const results:Measure[]=[]
       for(const name of lane)if(!browser(name))results.push(yield* launch(name))
       const group=lane.filter(browser)
-      if(group.length)results.push(yield* launch('test:e2e',group,index))
+      if(group.length)results.push(yield* launch('test:e2e',group,index,workers))
       return results
     }),{concurrency:3})).flat()
   const wallMs=now()

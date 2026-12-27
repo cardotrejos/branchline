@@ -13,7 +13,7 @@ export default defineConfig({
     {name:'sign-in',testMatch:'**/sign-in.spec.ts'},
     {name:'install',testMatch:'**/install.spec.ts'},
     {name:'github',testMatch:'**/github.spec.ts'}
-  ],
+  ].map(project=>({...project,workers:1})), // Separate projects may overlap. Files sharing a fixture stay serial.
   timeout:40000,
   retries:0,
   workers:1,
