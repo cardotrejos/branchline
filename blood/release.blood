@@ -1,0 +1,209 @@
+namespace branchline
+
+// The production mailbox has one writer. A duplicate wakeup can never reserve
+// a second build. Queueing a manual rerun is separate from accepting a push.
+// Facts are supplied by the host after reading the bound repository and lease.
+@export("release")
+pub fn release(message: u32, facts: u32, passed: u32) -> u32 {
+    let trusted = (facts & 1) != 0
+    let current = (facts & 2) != 0
+    let active = (facts & 4) != 0
+    let seen = (facts & 8) != 0
+    let manual = (facts & 16) != 0
+    let verified = (facts & 32) != 0
+    let checks = (facts & 64) != 0
+    if !trusted { return 0 }
+    // A branch lease can finish its checks but can never promote or record.
+    if checks {
+        if message == 1 && current && !active && manual { return 1 }
+        if message != 4 || !active { return 0 }
+        if !current { return 3 }
+        if passed == ALL && verified { return 5 }
+        return 0
+    }
+    match message {
+        1 => {
+            if !current || active || (seen && !manual) { return 0 }
+            1
+        },
+        2 => {
+            if !active { return 0 }
+            if !current { return 3 }
+            if passed != ALL || !verified { return 0 }
+            2
+        },
+        3 => {
+            // A later push may already be queued while a version propagates.
+            // Only an independently observed serving version can be recorded.
+            if active && passed == ALL && verified { return 4 }
+            0
+        },
+        _ => 0,
+    }
+}
+
+// Retry reads of the serving version, never an ambiguous production write.
+@export("receipt_delay")
+pub fn receipt_delay(attempt: u32) -> u32 {
+    if attempt >= 16 { return 0 }
+    if attempt >= 3 { return 4000 }
+    500 << attempt
+}
+
+// A Linux image can take minutes to become active after Alchemy returns.
+// Poll only the provider's deployment status. Never retry a publication.
+@export("rollout_delay")
+pub fn rollout_delay(attempt: u32) -> u32 {
+    if attempt >= 60 { return 0 }
+    if attempt < 2 { return 3000 }
+    10000
+}
+
+test "a slow container rollout has a bounded read window" {
+    assert rollout_delay(0) == 3000
+    assert rollout_delay(2) == 10000
+    assert rollout_delay(59) == 10000
+    assert rollout_delay(60) == 0
+}
+
+test "only a trusted new head or an explicit rerun reserves a slot" {
+    assert release(1, 2, 0) == 0
+    assert release(1, 3, 0) == 1
+    assert release(1, 11, 0) == 0
+    assert release(1, 27, 0) == 1
+    assert release(1, 31, 0) == 0
+}
+
+test "promotion requires the lease, every job, the current head and the artifact" {
+    assert release(2, 39, 63) == 2
+    assert release(2, 39, 31) == 0
+    assert release(2, 37, 63) == 3
+    assert release(2, 35, 63) == 0
+    assert release(2, 7, 63) == 0
+    assert release(3, 37, 63) == 4
+    assert release(3, 5, 63) == 0
+    assert receipt_delay(0) == 500
+    assert receipt_delay(3) == 4000
+    assert receipt_delay(16) == 0
+}
+
+// The project actor acts only on an owned, selected repository. Pushes are
+// wakeups, never an authority for the ref or the bytes released.
+@export("project_ci")
+pub fn project_ci(op: u32, flags: u32) -> u32 {
+    let owned = (flags & 1) != 0
+    let enabled = (flags & 2) != 0
+    let pushes = (flags & 4) != 0
+    let matches = (flags & 8) != 0
+    let selected = (flags & 16) != 0
+    let publish = (flags & 32) != 0
+    let check_branch = (flags & 64) != 0
+    if !owned || !enabled || !matches { return 0 }
+    match op {
+        1 => if pushes { 1 } else { 0 },
+        2 => if selected { 1 } else { 0 },
+        3 => if selected && publish && !check_branch { 1 } else { 0 },
+        _ => 0,
+    }
+}
+
+test "a project push cannot grant checkout or publication" {
+    assert project_ci(1, 15) == 1
+    assert project_ci(1, 11) == 0
+    assert project_ci(2, 15) == 0
+    assert project_ci(2, 27) == 1
+    assert project_ci(3, 31) == 0
+    assert project_ci(3, 59) == 1
+    assert project_ci(1, 79) == 1
+    assert project_ci(2, 91) == 1
+    assert project_ci(3, 123) == 0
+    assert project_ci(3, 63 - 2) == 0
+    assert project_ci(3, 63 - 8) == 0
+}
+
+test "a branch ticket is never a release" {
+    assert release(1, 83, 0) == 1
+    assert release(1, 87, 0) == 0
+    assert release(2, 103, 63) == 0
+    assert release(3, 103, 63) == 0
+    assert release(4, 103, 31) == 0
+    assert release(4, 101, 63) == 3
+    assert release(4, 103, 63) == 5
+    assert release(4, 39, 63) == 0
+}
+
+// Only current, eligible bytes may cross from checks into a release.
+// 1 seal, 2 decide, 3 reserve, 4 restore. An ambiguous write never replays.
+@export("approval")
+pub fn approval(message: u32, facts: u32) -> u32 {
+    let eligible = (facts & 1) != 0
+    let current = (facts & 2) != 0
+    let fresh = (facts & 4) != 0
+    let sealed = (facts & 8) != 0
+    let decided = (facts & 16) != 0
+    let waiting = (facts & 32) != 0
+    let reserved = (facts & 64) != 0
+    if !eligible || !current || !fresh || !sealed || reserved { return 0 }
+    match message {
+        1 => if !waiting && !decided { 1 } else { 0 },
+        2 => if waiting && !decided { 1 } else { 0 },
+        3 => if !waiting && decided { 1 } else { 0 },
+        4 => if !waiting && !decided { 1 } else { 0 },
+        _ => 0,
+    }
+}
+
+test "an approval is unique, tied to sealed bytes and distinct from reuse" {
+    assert approval(1, 15) == 1
+    assert approval(2, 47) == 1
+    assert approval(3, 47) == 0
+    assert approval(3, 31) == 1
+    assert approval(3, 27) == 0
+    assert approval(3, 29) == 0
+    assert approval(3, 95) == 0
+    assert approval(4, 15) == 1
+    assert approval(4, 31) == 0
+}
+
+// An ordered native candidate is evidence for review only. No outcome
+// authorizes a ref update. A moved ref invalidates even a clean merge.
+@export("candidate")
+pub fn candidate(facts: u32, count: u32) -> u32 {
+    if count == 0 || count > 12 || (facts & 1) == 0 { return 0 }
+    if (facts & 2) == 0 { return 1 }
+    if (facts & 4) != 0 { return 2 }
+    if (facts & 8) != 0 { return 3 }
+    4
+}
+
+test "preview cannot authorize a landing and staleness wins over a conflict" {
+    assert candidate(15, 0) == 0
+    assert candidate(15, 13) == 0
+    assert candidate(14, 1) == 0
+    assert candidate(5, 2) == 1
+    assert candidate(7, 2) == 2
+    assert candidate(11, 2) == 3
+    assert candidate(3, 2) == 4
+}
+
+// Reserve a full lease before admitting billable work. A receipt read uses
+// no container and must still work when the budget is exhausted.
+@export("capacity")
+pub fn capacity(limit: u32, used: u32, seconds: u32, read_only: u32) -> u32 {
+    if read_only == 1 { return 2 }
+    if seconds == 0 || seconds > 960 || limit > 86400 { return 0 }
+    if limit == 0 { return 1 }
+    if used >= limit || seconds > limit - used { return 0 }
+    1
+}
+
+test "a saturated project cannot acquire a second reservation or block readback" {
+    assert capacity(0, 10000, 960, 0) == 1
+    assert capacity(960, 0, 960, 0) == 1
+    assert capacity(960, 1, 960, 0) == 0
+    assert capacity(1800, 840, 960, 0) == 1
+    assert capacity(1800, 841, 960, 0) == 0
+    assert capacity(1800, 1800, 960, 1) == 2
+    assert capacity(0, 0, 0, 0) == 0
+    assert capacity(86401, 0, 960, 0) == 0
+}

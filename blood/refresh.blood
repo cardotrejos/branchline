@@ -1,0 +1,113 @@
+namespace branchline
+
+/// Studio owns one refresh actor. Only the holder of the live generation may
+/// add parts or finish. A duplicate terminal message gets the prior receipt.
+@derive(Copy)
+pub struct Lease {
+    generation: u32
+    phase: u32
+}
+
+@derive(Copy)
+pub enum RefreshMessage {
+    Begin
+    Stage
+    Publish
+    Fail
+    Takeover
+}
+
+// Phase 0 idle, 1 collecting, 2 published, 3 failed.
+// Action 0 reject, 1 issue, 2 coalesce, 3 stage, 4 receipt, 5 publish,
+// 6 fail, 7 incomplete, 8 conflict. The high byte holds the next phase.
+priv fn reply(action: u32, phase: u32) -> u32 { action | (phase << 8) }
+
+pub fn accept(lease: Lease, sender: u32, event: RefreshMessage, facts: u32) -> u32 {
+    let phase = lease.phase
+    let expired = (facts & 1) != 0
+    match event {
+        .Begin => {
+            if phase == 1 && !expired { return reply(2, phase) }
+            return reply(1, 1)
+        },
+        .Takeover => return reply(1, 1),
+        _ => (),
+    }
+    if sender != lease.generation || sender == 0 { return reply(0, phase) }
+    if phase != 1 {
+        if phase == 2 && event is .Publish { return reply(4, phase) }
+        if phase == 3 && event is .Fail { return reply(4, phase) }
+        return reply(0, phase)
+    }
+    if expired { return reply(0, phase) }
+    match event {
+        .Fail => reply(6, 3),
+        .Stage => {
+            if (facts & 2) != 0 { return reply(8, phase) }
+            if (facts & 4) != 0 { return reply(4, phase) }
+            reply(3, phase)
+        },
+        .Publish => {
+            if (facts & 8) == 0 { return reply(7, phase) }
+            reply(5, 2)
+        },
+        _ => reply(0, phase),
+    }
+}
+
+@export("receive")
+pub fn receive(generation: u32, phase: u32, sender: u32, code: u32, facts: u32) -> u32 {
+    let event: RefreshMessage = match code {
+        1 => .Begin,
+        2 => .Stage,
+        3 => .Publish,
+        4 => .Fail,
+        5 => .Takeover,
+        _ => return reply(0, phase),
+    }
+    accept(Lease { generation, phase }, sender, event, facts)
+}
+
+test "refresh coalesces, rejects late mail and acknowledges exact redelivery" {
+    let run = Lease { generation: 18, phase: 1 }
+    assert accept(run, 0, .Begin, 0) == reply(2, 1)
+    assert accept(run, 0, .Begin, 1) == reply(1, 1)
+    assert accept(run, 0, .Takeover, 0) == reply(1, 1)
+    assert accept(run, 17, .Fail, 0) == reply(0, 1)
+    assert accept(run, 17, .Publish, 8) == reply(0, 1)
+    assert accept(run, 18, .Publish, 9) == reply(0, 1)
+    assert accept(run, 18, .Stage, 0) == reply(3, 1)
+    assert accept(run, 18, .Stage, 2) == reply(8, 1)
+    assert accept(run, 18, .Stage, 4) == reply(4, 1)
+    assert accept(run, 18, .Publish, 0) == reply(7, 1)
+    assert accept(run, 18, .Publish, 8) == reply(5, 2)
+    let posted = Lease { generation: 18, phase: 2 }
+    assert accept(posted, 18, .Fail, 0) == reply(0, 2)
+    assert accept(posted, 18, .Publish, 0) == reply(4, 2)
+    let failed = Lease { generation: 18, phase: 3 }
+    assert accept(failed, 18, .Publish, 8) == reply(0, 3)
+    assert accept(failed, 18, .Fail, 0) == reply(4, 3)
+}
+
+// Actions: defer (0), recent changes plus outstanding attempts (1), full (2), redact (3).
+// Signals: owned, known history, fresh coverage, changed, active, rotation, incomplete, explicit full.
+@export("reconcile")
+pub fn reconcile(flags: u32) -> u32 {
+    if (flags & 1) == 0 { return 3 }
+    if (flags & 6) != 6 || (flags & (32 | 64 | 128)) != 0 { return 2 }
+    if (flags & (8 | 16)) != 0 { return 1 }
+    0
+}
+
+test "unknown or overdue coverage and explicit full force inventory" {
+    assert reconcile(0) == 3
+    assert reconcile(1) == 2
+    assert reconcile(3) == 2
+    assert reconcile(7) == 0
+    assert reconcile(15) == 1
+    assert reconcile(23) == 1
+    assert reconcile(39) == 2
+    assert reconcile(71) == 2
+    assert reconcile(135) == 2
+    assert reconcile(254) == 3
+}

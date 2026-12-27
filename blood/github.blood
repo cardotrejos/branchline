@@ -1,0 +1,108 @@
+namespace branchline
+
+// The provider's message is an invalidation hint, never the new project state.
+// Port 1 requests open work and deployments, 2 workflow history, 4 membership.
+// Only a verified installation inventory may add or withdraw repository scope.
+@export("github_event")
+pub fn github_event(kind: u32, facts: u32) -> u32 {
+    let owned = (facts & 1) != 0
+    let installed = (facts & 2) != 0
+    let known = (facts & 4) != 0
+    if !owned { return 0 }
+    // Installation changes can arrive before the first access token exists.
+    if kind == 1 || kind == 2 { return 4 }
+    if !installed { return 0 }
+    if kind == 3 { return 4 }
+    if kind < 4 || kind > 14 { return 0 }
+    if !known { return 4 }
+    // Workflow and job transitions can also change a pull request's checks.
+    if kind == 4 || kind == 5 { return 3 }
+    1
+}
+
+// A burst can share targeted reads. Broaden ambiguous requests instead of
+// dropping older invalidations. No head is required for issue/deploy events.
+// Bit 1 permits run-by-ID reads. Bit 2 permits reusing unaffected PR checks.
+@export("github_focus")
+pub fn github_focus(kind: u32, runs: u32, heads: u32) -> u32 {
+    if kind < 4 || kind > 14 { return 0 }
+    let may_change_checks = kind <= 8 || kind == 11 || kind == 12
+    let run_scope: u32 = if runs <= 4 && (runs != 0 || kind > 5) { 1 } else { 0 }
+    if heads > 8 || (may_change_checks && heads == 0) { return run_scope }
+    run_scope | 2
+}
+
+test "widen ambiguous or large webhook batches without narrowing full reads" {
+    assert github_focus(0, 0, 0) == 0
+    assert github_focus(4, 1, 1) == 3
+    assert github_focus(5, 0, 0) == 0
+    assert github_focus(5, 5, 4) == 2
+    assert github_focus(6, 0, 1) == 3
+    assert github_focus(8, 0, 0) == 1
+    assert github_focus(9, 0, 0) == 3
+    assert github_focus(11, 0, 0) == 1
+    assert github_focus(13, 0, 0) == 3
+    assert github_focus(13, 3, 9) == 1
+}
+
+// Back off transient failures, respect upstream throttling as a lower bound,
+// and park exhausted work until a new delivery or a scheduled reconciliation.
+@export("github_retry")
+pub fn github_retry(failures: u32, minimum: u32) -> u32 {
+    if failures >= 7 { return 0 }
+    let delay: u32 = match failures {
+        0 => 1,
+        1 => 3,
+        2 => 10,
+        3 => 30,
+        4 => 90,
+        5 => 300,
+        _ => 900,
+    }
+    if minimum > delay { return minimum }
+    delay
+}
+
+// Merge status contexts with check runs for App installations that cannot
+// resolve a commit object. A partial page must never imply a green head.
+@export("github_checks")
+pub fn github_checks(flags: u32) -> u32 {
+    if (flags & 1) != 0 { return 1 }
+    if (flags & 2) != 0 { return 2 }
+    if (flags & 4) != 0 { return 3 }
+    if (flags & 8) != 0 { return 0 }
+    if (flags & 16) != 0 { return 4 }
+    if (flags & 32) != 0 { return 5 }
+    if (flags & 64) != 0 { return 6 }
+    0
+}
+
+test "a partial head never passes and failures dominate pending evidence" {
+    assert github_checks(0) == 0
+    assert github_checks(1 | 2 | 32) == 1
+    assert github_checks(4 | 32) == 3
+    assert github_checks(8 | 32) == 0
+    assert github_checks(16 | 32) == 4
+    assert github_checks(32 | 64) == 5
+    assert github_checks(64) == 6
+}
+
+test "only installed owned projects receive targeted work" {
+    assert github_event(1, 1) == 4
+    assert github_event(2, 0) == 0
+    assert github_event(3, 7) == 4
+    assert github_event(4, 6) == 0
+    assert github_event(4, 5) == 0
+    assert github_event(5, 3) == 4
+    assert github_event(5, 7) == 3
+    assert github_event(7, 7) == 1
+    assert github_event(0, 7) == 0
+    assert github_event(15, 7) == 0
+}
+
+test "GitHub retries are bounded and never precede the provider's deadline" {
+    assert github_retry(1, 0) == 3
+    assert github_retry(3, 120) == 120
+    assert github_retry(5, 22) == 300
+    assert github_retry(7, 1) == 0
+}

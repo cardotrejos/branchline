@@ -1,0 +1,21 @@
+{
+  "name": "branchline-personal",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "sh unpack.sh",
+    "deploy": "sh publish.sh"
+  },
+  "cloudflare": {
+    "bindings": {
+      "BRANCHLINE_OWNER_CODE": {
+        "description": "Generate 32 to 128 random characters with a password manager. Save this one-use code for your first sign-in. Use a fresh value for every installation."
+      },
+      "BRANCHLINE_VAULT_SECRET": {
+        "description": "Generate a DIFFERENT random value of 32 to 128 characters. Keep this encryption secret in a password manager. Never enter it into the sign-in page or change it after connecting GitHub."
+      }
+    }
+  },
+  "devDependencies": {"wrangler": "4.177.0"}
+}

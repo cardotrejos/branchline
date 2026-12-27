@@ -1,0 +1,149 @@
+namespace branchline
+
+/// Step identities are stable across attempts. A step owns its prerequisites.
+/// Local verification and hosted repository checks share the same scheduler.
+@derive(Copy)
+pub enum Workflow {
+    Verify
+    Repository
+    Project
+}
+
+pub const STEP_COUNT: u32 = 6
+pub const ALL: u32 = 63
+
+pub fn needs_mask(flow: Workflow, step: u32) -> u32 {
+    // Project commands share one mutable checkout. A project may write to its
+    // build directory from its tests, so the build always follows the tests.
+    match flow {
+        .Project => return match step {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 4,
+            4 => 8,
+            5 => 31,
+            _ => ALL,
+        },
+        _ => (),
+    }
+    match step {
+        0 => 0,
+        1 => 1,
+        2 => 1,
+        3 => 4,
+        4 => match flow {
+            .Verify => 8,
+            _ => 1,
+        },
+        5 => 30,
+        _ => ALL,
+    }
+}
+
+/// The plans are topologically ordered. Walk backwards to share prerequisites.
+pub fn plan(flow: Workflow, goals: u32) -> u32 {
+    let pending = goals & ALL
+    let i = STEP_COUNT
+    while i > 0 {
+        i -= 1
+        if (pending & (1 << i)) != 0 {
+            pending |= needs_mask(flow, i)
+        }
+    }
+    pending
+}
+
+/// Invalidate the failed or changed step and every dependent, including the gate.
+pub fn invalidate(flow: Workflow, changed: u32) -> u32 {
+    let stale = changed & ALL
+    let i: u32 = 0
+    while i < STEP_COUNT {
+        if (needs_mask(flow, i) & stale) != 0 { stale |= 1 << i }
+        i += 1
+    }
+    stale
+}
+
+pub fn ready(flow: Workflow, goals: u32, passed: u32, unavailable: u32) -> u32 {
+    let wanted = plan(flow, goals)
+    let result: u32 = 0
+    let i: u32 = 0
+    while i < STEP_COUNT {
+        let bit: u32 = 1 << i
+        let deps = needs_mask(flow, i)
+        if (wanted & bit) != 0 && ((passed | unavailable) & bit) == 0 && (deps & passed) == deps {
+            result |= bit
+        }
+        i += 1
+    }
+    result
+}
+
+test "Verify. shared inputs run once and independent checks overlap" {
+    assert plan(.Verify, 32) == 63
+    assert plan(.Verify, 8) == 13
+    assert ready(.Verify, 32, 0, 0) == 1
+    assert ready(.Verify, 32, 1, 0) == 6
+    assert ready(.Verify, 32, 5, 2) == 8
+    assert ready(.Verify, 32, 31, 0) == 32
+    assert ready(.Verify, 32, 63, 0) == 0
+}
+
+test "Verify. a failing unit suite invalidates build, preview and gate" {
+    assert invalidate(.Verify, 4) == 60
+    assert invalidate(.Verify, 1) == ALL
+    assert invalidate(.Verify, 2) == 34
+    assert ready(.Verify, 32, 3, 4) == 0
+}
+
+test "Repository. a metadata failure leaves independent documentation checks usable" {
+    assert ready(.Repository, 32, 1, 0) == 22
+    assert invalidate(.Repository, 4) == 44
+    assert ready(.Repository, 32, 27, 4) == 0
+}
+
+test "Project. run prerequisites once and seal only after successful tests and build" {
+    assert plan(.Project, 32) == ALL
+    assert ready(.Project, 32, 3, 0) == 4
+    assert ready(.Project, 32, 3, 4) == 0
+    assert ready(.Project, 32, 15, 0) == 16
+    assert invalidate(.Project, 4) == 60
+}
+
+// Manifest parsing is pure for one complete, pinned blob in one trust domain.
+// Three independently executed comparisons precede the first hit. After
+// seven hits, audit the next prediction. A mismatch stops this class.
+@export("manifest_reuse")
+pub fn manifest_reuse(flags: u32, matches: u32, hits: u32) -> u32 {
+    let eligible = (flags & 1) != 0
+    let prior = (flags & 2) != 0
+    let conflict = (flags & 4) != 0
+    if !eligible || !prior || conflict { return 0 }
+    if matches < 3 || hits >= 7 { return 1 }
+    2
+}
+
+test "manifest predictions need observed agreement and fail closed" {
+    assert manifest_reuse(1, 3, 0) == 0
+    assert manifest_reuse(3, 2, 0) == 1
+    assert manifest_reuse(3, 3, 0) == 2
+    assert manifest_reuse(3, 4, 7) == 1
+    assert manifest_reuse(7, 100, 0) == 0
+}
+
+// Assign one measured preview group to the lightest of three lanes.
+// Ties have a stable order so a plan is repeatable on every host.
+@export("preview_lane")
+pub fn preview_lane(a: u32, b: u32, c: u32) -> u32 {
+    if a <= b && a <= c { return 0 }
+    if b <= c { return 1 }
+    2
+}
+
+test "the least loaded lane wins" {
+    assert preview_lane(0, 0, 0) == 0
+    assert preview_lane(9, 1, 1) == 1
+    assert preview_lane(9, 4, 3) == 2
+    assert preview_lane(1, 4, 1) == 0
+}

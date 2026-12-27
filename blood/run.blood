@@ -1,0 +1,91 @@
+namespace branchline
+
+// The host maps a mailbox to one immutable run, input digest and policy.
+// Packed ABI for the six-step graphs. Bit 18 means cancelled.
+pub const STOP: u32 = 1 << 18
+
+@derive(Copy)
+pub struct RunState {
+    passed: u32
+    failed: u32
+    running: u32
+    stopped: bool
+}
+
+@derive(Copy)
+pub enum Message {
+    Start
+    Done { step: u32, passed: bool }
+    Cancel
+}
+
+pub fn unpack(word: u32) -> RunState {
+    RunState {
+        passed: word & ALL
+        failed: (word >> 6) & ALL
+        running: (word >> 12) & ALL
+        stopped: (word & STOP) != 0
+    }
+}
+
+pub fn pack(s: RunState) -> u32 {
+    s.passed | (s.failed << 6) | (s.running << 12) | if s.stopped { STOP } else { 0 }
+}
+
+// One writer reserves every newly runnable step before the host starts I/O.
+pub fn transition(flow: Workflow, goals: u32, input: RunState, event: Message) -> RunState {
+    if input.stopped { return input }
+    let s = input
+    match event {
+        .Start => (),
+        .Cancel => {
+            s.running = 0
+            s.stopped = true
+            return s
+        },
+        .Done { step, passed } => {
+            if step >= STEP_COUNT { return input }
+            let bit: u32 = 1 << step
+            if (s.running & bit) == 0 { return input }
+            s.running ^= bit
+            if passed { s.passed |= bit } else { s.failed |= bit }
+        },
+    }
+    s.running |= ready(flow, goals, s.passed, s.running | s.failed)
+    s
+}
+
+@export("advance")
+pub fn dispatch(kind: u32, goals: u32, state: u32, code: u32, step: u32) -> u32 {
+    advance(kind, goals, state, code, step)
+}
+
+pub fn advance(kind: u32, goals: u32, state: u32, code: u32, step: u32) -> u32 {
+    if kind > 2 { return state }
+    let flow: Workflow = match kind { 0 => .Verify, 1 => .Repository, _ => .Project }
+    let event: Message = match code {
+        0 => .Start,
+        1 => .Done { step, passed: true },
+        2 => .Done { step, passed: false },
+        3 => .Cancel,
+        _ => return state,
+    }
+    pack(transition(flow, goals, unpack(state), event))
+}
+
+test "a delayed type check cannot hold up the build or unblock the gate" {
+    let s = advance(0, 32, 0, 0, 0)
+    s = advance(0, 32, s, 1, 0)
+    assert unpack(s).running == 6
+    s = advance(0, 32, s, 1, 2)
+    assert unpack(s).running == 10
+    assert advance(0, 32, s, 2, 2) == s
+    s = advance(0, 32, s, 1, 3)
+    s = advance(0, 32, s, 1, 4)
+    assert unpack(s).running == 2
+    assert unpack(advance(0, 32, s, 1, 1)).running == 32
+    assert unpack(advance(0, 32, s, 2, 1)).running == 0
+    let cancelled = advance(0, 32, s, 3, 0)
+    assert unpack(cancelled).running == 0
+    assert advance(0, 32, cancelled, 1, 1) == cancelled
+}

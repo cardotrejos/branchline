@@ -1,0 +1,18 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": [
+      "node"
+    ]
+  },
+  "exclude": ["../tests/runner/**/*.ts"],
+  "include": [
+    "./**/*.ts",
+    "../shared/**/*.ts",
+    "../tests/**/*.ts",
+    "../playwright.config.ts",
+    "../infra/**/*.ts",
+    "../alchemy.run.ts",
+    "../cloudflare/*.ts"
+  ]
+}
