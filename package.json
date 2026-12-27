@@ -32,7 +32,7 @@
     "test:scale": "npm run build && node --import tsx tests/scale.ts",
     "test:github": "node --import tsx tests/github-sync.ts && node --import tsx tests/github-login.ts",
     "test:github:burst": "npm run build && node --import tsx tests/github-burst.ts",
-    "test:integration": "node --import tsx tests/integration.ts && node --import tsx tests/pipeline.ts && node --import tsx tests/project-pipeline.ts",
+    "test:integration": "node --import tsx tests/integration.ts && node --import tsx tests/pipeline.ts && node --import tsx tests/project-pipeline.ts && node --import tsx tests/passkeys.ts",
     "status": "node --import tsx scripts/status.ts",
     "backup": "node --import tsx scripts/backup.ts",
     "restore": "node --import tsx scripts/backup.ts restore",

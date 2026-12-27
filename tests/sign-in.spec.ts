@@ -55,7 +55,7 @@ test('sign in with the GitHub owner and resume the exact private workflow attemp
   yield* step(()=>page.getByRole('button',{name:'Verify GitHub sign-in'}).click())
   yield* step(()=>page.getByText('Return to Branchline').click())
   yield* step(()=>expect(page.getByText(/Only @sample can sign in. Last sign-in/)).toBeVisible())
-  yield* step(()=>page.getByRole('button',{name:'Sign out'}).click())
+  yield* step(()=>page.getByRole('button',{name:'Sign out',exact:true}).click())
   const github=page.getByRole('button',{name:'Sign in with GitHub'})
   yield* step(()=>expect(github).toBeVisible())
 

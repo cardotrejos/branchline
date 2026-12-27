@@ -161,8 +161,7 @@ export class Studio extends PipelineStudio {
     }
     if(path.startsWith('/api/auth/')&&post){
       const response=yield* this.authorize(path,url,session,parse(raw),req)
-      if(path==='/api/auth/logout'&&session)this.closeViews(session)
-      if(path==='/api/auth/confirm')this.notifyViews()
+      if(path==='/api/auth/logout'||path==='/api/auth/revoke')this.closeViews()
       return response
     }
     if(path==='/api/profiles'&&post)return yield* this.readProfiles(raw)
@@ -202,6 +201,10 @@ export class Studio extends PipelineStudio {
         etag,Vary:'X-Branchline-Directory','X-Branchline-Directory':directory,
         'X-Branchline-Reuse':reuse?'1':'0'
       })
+    }
+    if(path==='/api/passkeys'&&!post){
+      check(session&&this.activeSession(session),401,'Sign in before managing passkeys.')
+      return json(this.passkeyAccess(session,url.origin))
     }
     if(path==='/api/github/sign-in'&&!post)return json(this.loginAccess(url.origin))
     if(path==='/api/github'&&!post)return json(this.connection(url.searchParams.get('version')==='2'))
@@ -315,9 +318,10 @@ export class Studio extends PipelineStudio {
     return yield* Effect.fail(new Problem(404,'Unknown action.'))
   },Effect.scoped)
 
-  private closeViews(session:string){
+  private closeViews(){
     for(const socket of this.ctx.getWebSockets('view')){
-      if(socket.deserializeAttachment()?.session===session){
+      const session=socket.deserializeAttachment()?.session
+      if(session&&!this.activeSession(session)){
         try{socket.close(4001,'Signed out')}catch{/* already closed */}
       }
     }

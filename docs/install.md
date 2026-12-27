@@ -28,6 +28,12 @@ The two values from the README are runtime Worker secrets. Do not use build vari
 
 For an update, compare the new release's deploy directory with the root of your copy. Keep the existing Worker name, secret bindings and SQLite migration history. Review any new migrations. Update the runtime archive and its checksum together, review changes to the scripts and lockfile, then merge to your protected production branch. Check the same URL, passkey, project count and latest sync after deployment. Updates are manual. Do not run the button again to update an existing installation.
 
+## Passkeys and sessions
+
+**Settings → Workspace access** lists each passkey with the date it was added and last used. Adding or removing one requires a sign-in within the last 10 minutes. After that, verify with a passkey, GitHub or a one-time code. A browser installation accepts a new BRANCHLINE_OWNER_CODE instead of a one-time code.
+
+You cannot remove your only passkey until you have added another one or signed in with GitHub at least once. If you lose a device, remove its passkey and select **Sign out other sessions**. Removing a passkey does not end sessions it already started.
+
 ## Troubleshooting and removal
 
 - **Setup screen missing** — Check that the Worker secrets differ, are random and contain 32–128 printable ASCII characters with no spaces. Use letters and digits for compatibility. Set them on the deployed Worker.

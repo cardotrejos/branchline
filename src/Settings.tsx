@@ -2,13 +2,13 @@ import * as Effect from 'effect/Effect'
 import * as S from 'effect/Schema'
 import {githubAccess,githubConnection,type GithubAccess,type GithubConnection} from '../shared/connection'
 import {strict} from '../shared/model'
-import {browser,start,readPreference,useAction,useSubmission,savePreference} from './runtime'
+import {start,readPreference,useAction,useSubmission,savePreference} from './runtime'
 import {useState,useEffect} from 'react'
-import {startRegistration} from '@simplewebauthn/browser'
-import {ArrowUpRight,Fingerprint,GitBranch,Laptop,LogOut,Moon,RefreshCw,Sun} from 'lucide-react'
+import {ArrowUpRight,GitBranch,Laptop,Moon,RefreshCw,Sun} from 'lucide-react'
 import {distribution,elapsed,readTypes,type ReadTimes} from '../shared/timing'
 import {api} from './api'
 import {registerGithubApp,startGithubLogin} from './github-login'
+import {Passkeys} from './Passkeys'
 import {dateText,progressLabel,useCatalog} from './workspace'
 
 const choices=[['light','Light',Sun],['dark','Dark',Moon],['system','System',Laptop]] as const
@@ -157,18 +157,9 @@ function GithubSignIn(){
 }
 
 export function Settings({samples}:{samples:ReadTimes}){
-  const {data,logout,notify,refresh}=useCatalog()
+  const {data,notify}=useCatalog()
   const [theme,setTheme]=useState(preference)
-  const [registering,setRegistering]=useState(false)
   const dispatch=useAction()
-  const submit=useSubmission(setRegistering,error=>{if(error)notify(error,'error')})
-  const register=()=>submit(Effect.gen(function*(){
-    const optionsJSON=yield* api<Parameters<typeof startRegistration>[0]['optionsJSON']>('auth/register',{})
-    const response=yield* browser(()=>startRegistration({optionsJSON}))
-    yield* api('auth/confirm',{response,challenge:optionsJSON.challenge})
-    yield* refresh()
-    notify('Passkey registered for this workspace.')
-  }).pipe(Effect.mapError(e=>e.name==='NotAllowedError'?Error('Passkey setup canceled.'):e)))
   return <div className="settings">
     {data.personal&&<section>
       <h2>{data.lastImport?'Your private dashboard':'Welcome to Branchline'}</h2>
@@ -194,11 +185,7 @@ export function Settings({samples}:{samples:ReadTimes}){
       <p>{data.gitEnabled?'Cloudflare Git is enabled for new repositories.':'This workspace tracks existing projects. Cloudflare Git is not connected.'}</p>
       {data.local?<p>Sign-in is disabled only on the development server bound to this device.</p>:<>
         <GithubSignIn/>
-        <p>{data.passkeys} registered {data.passkeys===1?'passkey':'passkeys'}. Keep a passkey as a backup if you lose access to GitHub.</p>
-        <div className="setting-line">
-          <button className="button" disabled={registering} onClick={()=>void register()}><Fingerprint size={18}/>{registering?'Registering…':'Add a passkey'}</button>
-          <button className="button" onClick={()=>void logout()}><LogOut size={16}/>Sign out</button>
-        </div>
+        <Passkeys/>
       </>}
     </section>
   </div>

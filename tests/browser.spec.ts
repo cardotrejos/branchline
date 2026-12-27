@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Scope from 'effect/Scope'
 import * as Exit from 'effect/Exit'
+import {join} from 'node:path'
 import {run,step} from './runtime.ts'
 import {test,expect} from '@playwright/test'
 import type {Page,WebSocketRoute} from '@playwright/test'
@@ -198,7 +199,7 @@ test('phone navigation, day chooser, appearance and sign out',({page})=>run(Effe
   yield* step(()=>page.reload())
   yield* step(()=>expect(page.locator('html')).toHaveAttribute('data-theme','dark'))
   yield* fit(page)
-  yield* step(()=>page.getByRole('button',{name:'Sign out'}).click())
+  yield* step(()=>page.getByRole('button',{name:'Sign out',exact:true}).click())
   yield* step(()=>expect(page.getByLabel('One-time code')).toBeVisible())
   yield* step(()=>page.reload())
   yield* step(()=>expect(page.getByLabel('One-time code')).toBeVisible())
@@ -212,22 +213,108 @@ test('screen widths, console and accessibility',({page})=>run(Effect.gen(functio
   expect(results.violations.map(v=>[v.id,v.nodes[0].target,v.nodes[0].failureSummary])).toEqual([])
 })))
 
-test('a virtual passkey signs back into the disposable workspace',({page,context})=>run(Effect.gen(function*(){
+test('passkeys and sessions are managed after verifying the owner',({page,context,browser})=>run(Effect.gen(function*(){
+  // WebAuthn requires a hostname. The same local Worker is accessible on localhost.
+  const origin=service.origin.replace('127.0.0.1','localhost')
+  const signIn=Effect.fn('test.codeSignIn')(function*(target:Page){
+    const ticket=yield* service.admin<{code:string}>(service.origin,'/admin/ticket')
+    yield* step(()=>target.goto(origin))
+    yield* step(()=>target.getByLabel('One-time code').fill(ticket.code))
+    yield* step(()=>target.getByRole('button',{name:'Continue'}).click())
+    yield* step(()=>expect(target.getByRole('heading',{name:'Overview'})).toBeVisible())
+  })
   const cdp=yield* step(()=>context.newCDPSession(page))
   yield* step(()=>cdp.send('WebAuthn.enable'))
-  const {authenticatorId}=yield* step(()=>cdp.send('WebAuthn.addVirtualAuthenticator',{options:{
-    protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true
-  }}))
+  const device=Effect.fn('test.authenticator')(function*(){
+    return (yield* step(()=>cdp.send('WebAuthn.addVirtualAuthenticator',{options:{
+      protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true
+    }}))).authenticatorId
+  })
+  const qa=process.env.BRANCHLINE_QA_DIR
+  let authenticatorId=yield* device()
   yield* Effect.gen(function*(){
-    // WebAuthn requires a hostname. The same local Worker is accessible on localhost.
-    const ticket=yield* service.admin<{code:string}>(service.origin,'/admin/ticket')
-    yield* step(()=>page.goto(service.origin.replace('127.0.0.1','localhost')))
-    yield* step(()=>page.getByLabel('One-time code').fill(ticket.code))
-    yield* step(()=>page.getByRole('button',{name:'Continue'}).click())
+    yield* signIn(page)
     yield* step(()=>page.getByRole('button',{name:'Settings'}).click())
-    yield* step(()=>page.getByRole('button',{name:'Add a passkey'}).click())
-    yield* step(()=>expect(page.locator('.settings')).toContainText('1 registered passkey'))
-    yield* step(()=>page.getByRole('button',{name:'Sign out'}).click())
+    const settings=page.locator('.settings')
+    const dialog=page.getByRole('dialog')
+    const add=settings.getByRole('button',{name:'Add a passkey'})
+    const remove=settings.getByRole('button',{name:/^Remove passkey/})
+    yield* step(()=>add.click())
+    yield* step(()=>expect(settings).toContainText('1 registered passkey.'))
+    yield* step(()=>expect(remove).toBeDisabled())
+    yield* step(()=>expect(settings).toContainText('This is your only passkey'))
+
+    // A second browser is closed remotely without a reload.
+    const elsewhere=yield* step(()=>browser.newContext())
+    const other=yield* step(()=>elsewhere.newPage())
+    yield* signIn(other)
+    yield* step(()=>settings.getByRole('button',{name:'Sign out other sessions'}).click())
+    yield* step(()=>expect(page.getByText(/^Signed out \d+ other sessions?\.$/)).toBeVisible())
+    yield* step(()=>expect(other.getByLabel('One-time code')).toBeVisible())
+    yield* step(()=>expect(settings).toContainText('Only this session is signed in.'))
+    yield* step(()=>elsewhere.close())
+
+    yield* step(()=>settings.getByRole('button',{name:'Sign out',exact:true}).click())
+    yield* step(()=>page.getByRole('button',{name:'Sign in with a passkey'}).click())
+    yield* step(()=>expect(page.getByRole('heading',{name:'Overview'})).toBeVisible())
+
+    // Present the lapsed state until the real endpoint accepts a new proof.
+    let lapsed=true
+    yield* step(()=>page.route('**/api/passkeys',route=>run(Effect.gen(function*(){
+      const response=yield* step(()=>route.fetch())
+      const body=yield* step(()=>response.json())
+      yield* step(()=>route.fulfill({response,json:{...body,verified:body.verified&&!lapsed}}))
+    }))))
+    page.on('response',response=>{if(response.url().endsWith('/api/auth/verify')&&response.ok())lapsed=false})
+    yield* step(()=>page.getByRole('button',{name:'Settings'}).click())
+    yield* step(()=>expect(settings.locator('.passkeys')).toContainText('Last used'))
+    yield* step(()=>add.click())
+    yield* step(()=>expect(dialog).toContainText('Verify it’s you'))
+    for(const width of [1280,390,320]){
+      yield* step(()=>page.setViewportSize({width,height:844}))
+      yield* fit(page)
+      expect(yield* step(()=>dialog.evaluate(el=>el.scrollWidth-el.clientWidth))).toBeLessThanOrEqual(1)
+      const results=yield* step(()=>new AxeBuilder({page}).analyze())
+      expect(results.violations.map(v=>[v.id,v.nodes[0].target])).toEqual([])
+      if(qa&&width!==320)yield* step(()=>page.screenshot({path:join(qa,'verify-'+width+'.png')}))
+    }
+    yield* step(()=>dialog.getByRole('button',{name:'Verify with a passkey'}).click())
+    yield* step(()=>expect(dialog).toContainText('Save a passkey on this device'))
+    // A different device registers the second passkey.
+    yield* step(()=>cdp.send('WebAuthn.removeVirtualAuthenticator',{authenticatorId}))
+    authenticatorId=yield* device()
+    yield* step(()=>dialog.getByRole('button',{name:'Add a passkey'}).click())
+    yield* step(()=>expect(settings).toContainText('2 registered passkeys.'))
+    yield* step(()=>expect(dialog).toHaveCount(0))
+
+    yield* step(()=>expect(remove).toHaveCount(2))
+    for(const width of [1280,390,320]){
+      yield* step(()=>page.setViewportSize({width,height:844}))
+      yield* fit(page)
+      const results=yield* step(()=>new AxeBuilder({page}).analyze())
+      expect(results.violations.map(v=>[v.id,v.nodes[0].target])).toEqual([])
+      yield* step(()=>settings.locator('.passkeys').scrollIntoViewIfNeeded())
+      if(qa&&width!==320)yield* step(()=>page.screenshot({path:join(qa,'passkeys-'+width+'.png')}))
+    }
+    yield* step(()=>remove.first().click())
+    yield* step(()=>dialog.getByRole('button',{name:'Cancel'}).click())
+    yield* step(()=>expect(remove).toHaveCount(2))
+    // The server's refusal reopens verification even if this page is stale.
+    yield* step(()=>page.route('**/api/auth/remove',route=>{
+      lapsed=true
+      return route.fulfill({status:403,json:{error:'Verify it’s you before removing a passkey.'}})
+    },{times:1}))
+    yield* step(()=>remove.first().click())
+    yield* step(()=>dialog.getByRole('button',{name:'Remove passkey'}).click())
+    yield* step(()=>dialog.getByRole('button',{name:'Verify with a passkey'}).click())
+    yield* step(()=>dialog.getByRole('button',{name:'Remove passkey'}).click())
+    yield* step(()=>expect(settings).toContainText('1 registered passkey.'))
+    yield* step(()=>expect(remove).toHaveCount(1))
+    yield* step(()=>expect(remove).toBeDisabled())
+    yield* fit(page)
+
+    // The remaining passkey belongs to the second device and still works.
+    yield* step(()=>settings.getByRole('button',{name:'Sign out',exact:true}).click())
     yield* step(()=>page.getByRole('button',{name:'Sign in with a passkey'}).click())
     yield* step(()=>expect(page.getByRole('heading',{name:'Overview'})).toBeVisible())
   }).pipe(Effect.ensuring(Effect.gen(function*(){
@@ -298,7 +385,7 @@ test('an idle queue receives signed updates, resolves a failure and signs out ac
   yield* step(()=>other.goto(service.origin))
   yield* step(()=>expect(other.getByRole('heading',{name:'Overview'})).toBeVisible())
   yield* step(()=>other.getByRole('button',{name:'Settings'}).click())
-  yield* step(()=>other.getByRole('button',{name:'Sign out'}).click())
+  yield* step(()=>other.getByRole('button',{name:'Sign out',exact:true}).click())
   yield* step(()=>expect(page.getByLabel('One-time code')).toBeVisible())
   yield* step(()=>expect(page.locator('.queue-row')).toHaveCount(0))
   yield* step(()=>other.close())

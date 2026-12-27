@@ -20,6 +20,14 @@ export const githubAuthorization=S.Struct({
 })
 const count=S.Number.check(S.isInt(),S.isGreaterThanOrEqualTo(0))
 const time=S.NullOr(S.String)
+// Credential IDs are public handles. Key material and counters stay in the Worker.
+export const passkeyAccess=S.Struct({
+  passkeys:S.Array(S.Struct({id:S.String,created:S.String,lastUsed:time})),
+  verified:S.Boolean,github:S.Boolean,removable:S.Boolean,otherSessions:count,setup:signInMethods.fields.setup
+})
+export type PasskeyAccess=typeof passkeyAccess.Type
+export const passkeyRemoval=S.Struct({id:S.String.check(S.isMinLength(1),S.isMaxLength(2048))})
+export const sessionsEnded=S.Struct({ended:count})
 export const githubConnection=S.Struct({
   phase:S.Literals(['unavailable','setup','registered','connected','suspended','removed']),
   owner:S.NullOr(S.String),slug:S.NullOr(githubSlug),
