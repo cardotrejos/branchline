@@ -274,7 +274,24 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal((yield* send({kind:'pass',id:interrupted.id})).status,'rejected')
   assert.equal((yield* lease(main.id)).status,'ok')
   yield* confirm(main,2)
+  // Retrying the same main commit also takes priority over resumed checks.
+  const beforeRetry=(yield* claim()).ticket!
+  assert.equal(beforeRetry.branch,interrupted.branch)
+  const retryMain={kind:'run',projectId,revision:updated,retryOf:main.id}
+  const requested=decoded(yield* post(retryMain,202))
+  assert.notEqual(requested.runId,beforeRetry.id)
+  assert.equal(requested.attempt,2)
+  assert.deepEqual(decoded(yield* post(retryMain,202)),requested)
+  assert.equal((yield* lease(beforeRetry.id)).status,'superseded')
+  assert.equal((yield* send({kind:'pass',id:beforeRetry.id})).status,'rejected')
+  const retried=(yield* claim()).ticket!
+  assert.equal(retried.id,requested.runId)
+  assert.equal(retried.branch,main.branch)
+  assert.equal(retried.sha,main.sha)
+  assert.equal((yield* readRun(retried.id)).retryOf,main.id)
+  yield* confirm(retried,2)
   const recheck=(yield* claim()).ticket!
+  assert.notEqual(recheck.id,beforeRetry.id)
   assert.equal(recheck.branch,interrupted.branch)
   assert.equal(recheck.sha,ci.feature)
   assert.equal(recheck.recipe.deploy,'off')

@@ -198,6 +198,20 @@ export class ProjectStudio extends GithubStudio {
     for(const run of this.nativeRuns().filter(r=>r.projectId===c.id&&active(r)&&!r.artifact))
       this.stopProject(run,reason??'Paused from the project dashboard.',true)
   }
+  private displace(c:Config,branch:string,sha:string,displaced:Run[]){
+    if(!displaced.every(r=>engine.projectSupersedes({
+      trusted:c.recipe.onPush&&r.fingerprint===c.revision,changed:r.branch!==branch||r.sha!==sha,
+      sameRef:r.branch===branch,incomingDefault:branch===c.branch,checksOnly:!!r.checksOnly,reserved:!!r.intent||!!r.artifact
+    })))return null
+    // Retire leases, approvals and seals in the same transaction that queues
+    // the freshly resolved head. An interrupted branch is still owed checks.
+    let next=c
+    for(const run of displaced){
+      this.stopProject(run,'Superseded by the latest commit on '+branch+'.',true)
+      if(run.branch!==branch)next={...next,branchHead:'',branchWake:next.branchWake||crypto.randomUUID()}
+    }
+    return next
+  }
   private queueProject(c:Config,sha:string,event:'manual'|'push'|'retry',retryOf?:string,branch=c.branch){
     const checksOnly=branch!==c.branch
     check(!checksOnly||branch===c.recipe.checkBranch,409,'Review the selected branch.')
@@ -211,10 +225,20 @@ export class ProjectStudio extends GithubStudio {
       if(duplicate)return duplicate
     }
     check(!history.some(unresolved),409,'Reconcile the previous deployment before scheduling another release.')
-    const existing=history.find(r=>active(r)&&(!waiting(r)||!checksOnly))
-    if(existing){
-      if(waiting(existing)&&!checksOnly&&existing.sha!==sha)this.stopProject(existing,'A newer commit replaced this request.',true)
-      else return existing
+    const conflicts=history.filter(r=>active(r)&&(!waiting(r)||!checksOnly))
+    const same=conflicts.find(r=>r.branch===branch&&r.sha===sha&&r.fingerprint===c.revision&&!!r.checksOnly===checksOnly)
+    if(same)return same
+    if(conflicts.length){
+      // A retry of main can arrive after a feature has reclaimed the slot.
+      // Never hand the caller a different branch's run or interrupt a write.
+      const [held]=conflicts
+      if(conflicts.length===1&&waiting(held)&&!checksOnly&&held.sha!==sha)
+        this.stopProject(held,'A newer commit replaced this request.',true)
+      else{
+        const next=!checksOnly&&conflicts.every(r=>r.checksOnly)&&this.displace(c,branch,sha,conflicts)
+        check(next,409,'Another run is active. Try again after it finishes.')
+        c=next
+      }
     }
     check(this.nativeRuns().filter(active).length<queueLimit,409,'The build queue is full. Try again shortly.')
     const at=now(),number=prior?.number??this.get('sequence',0)+1
@@ -289,6 +313,9 @@ export class ProjectStudio extends GithubStudio {
       }
       check(current?.enabled&&current.installation===head.installation&&p.branch===current.branch&&p.name===current.name,
         409,'Review the new installation or default branch before running.')
+      check(branch===current.branch?current.wake===c?.wake&&current.head===c?.head:
+        current.branchWake===c?.branchWake&&current.branchHead===c?.branchHead,
+        409,'The branch changed while checking its head. Try again.')
       return this.queueProject(current,head.sha,input.retryOf?'retry':'manual',input.retryOf,branch)
     })
     return json({runId:run.id,attempt:run.attempt},202)
@@ -414,17 +441,8 @@ export class ProjectStudio extends GithubStudio {
       }
       const displaced=local.filter(r=>!checks||!waiting(r))
       if(!displaced.length&&work.length>=queueLimit)return
-      if(!displaced.every(r=>engine.projectSupersedes({
-        trusted:c.recipe.onPush&&r.fingerprint===c.revision,changed:r.branch!==branch||r.sha!==head.sha,
-        sameRef:r.branch===branch,incomingDefault:!checks,checksOnly:!!r.checksOnly,reserved:!!r.intent||!!r.artifact
-      })))return
-      // Retire leases, approvals and seals in the same transaction that queues
-      // the freshly resolved head. An interrupted branch is still owed checks.
-      let next=c
-      for(const run of displaced){
-        this.stopProject(run,'Superseded by the latest commit on '+branch+'.',true)
-        if(run.branch!==branch)next={...next,branchHead:'',branchWake:next.branchWake||crypto.randomUUID()}
-      }
+      const next=this.displace(c,branch,head.sha,displaced)
+      if(!next)return
       this.queueProject(next,head.sha,'push',undefined,branch)
     })
   })
