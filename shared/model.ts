@@ -37,15 +37,17 @@ const timed=S.Struct({name:label,state:outcome,duration:S.NullOr(number)})
 const interval=S.Struct({startMs:number,elapsedMs:number,readyMs:S.optional(number),needs:S.optional(list(label,6))})
 export const suites=['test:integration','test:e2e','test:github'] as const
 const suiteMs=number.check(S.isLessThanOrEqualTo(900_000))
-export const browserProjects=['dashboard','project-ci','pipeline','sign-in','github'] as const
+export const browserProjects=['dashboard','project-ci','pipeline','sign-in','install','github'] as const
 const slice={state:S.Literals(['passed','failed']),startMs:suiteMs,elapsedMs:suiteMs,readyMs:suiteMs}
-const shard=S.Struct({...slice,projects:S.Array(S.Literals(browserProjects)).check(S.isMinLength(1),S.isMaxLength(5)),tests:number})
+const shard=S.Struct({...slice,projects:S.Array(S.Literals(browserProjects)).check(S.isMinLength(1),S.isMaxLength(browserProjects.length)),tests:number})
 const suiteTiming=S.Struct({name:S.Literals(suites),...slice,shards:S.optional(S.Array(shard).check(S.isMaxLength(3)))})
   .check(S.makeFilter(t=>{
     if(t.readyMs>t.startMs)return false
     if(!t.shards)return true
     const projects=t.shards.flatMap(s=>s.projects)
-    return t.name==='test:e2e'&&projects.length===browserProjects.length&&new Set(projects).size===projects.length&&
+    // Stored runs can predate the installer. A new report must include it.
+    const legacy=projects.length===browserProjects.length-1&&!projects.includes('install')
+    return t.name==='test:e2e'&&(legacy||projects.length===browserProjects.length)&&new Set(projects).size===projects.length&&
       t.shards.every(s=>s.readyMs<=s.startMs&&s.startMs>=t.startMs&&s.startMs+s.elapsedMs<=t.startMs+t.elapsedMs&&
         (t.state==='failed'||s.state==='passed'&&s.tests>0))
   }))
@@ -56,7 +58,8 @@ export const previewTrial=S.Struct({baseline:trialTiming,balanced:trialTiming,
   tests:number.check(S.isGreaterThan(0)),inventory:S.String.check(S.isPattern(/^[0-9a-f]{64}$/))})
 const previewFields={suites:suiteList,trial:S.optional(previewTrial)}
 export const previewReport=S.Struct({version:S.Literal(1),epoch:number,...previewFields}).check(S.makeFilter(r=>
-  !r.trial||r.suites.every(s=>s.state==='passed')&&r.suites[1].shards?.reduce((sum,s)=>sum+s.tests,0)===r.trial.tests))
+  r.suites.every(s=>!s.shards||s.shards.some(shard=>shard.projects.includes('install')))&&
+  (!r.trial||r.suites.every(s=>s.state==='passed')&&r.suites[1].shards?.reduce((sum,s)=>sum+s.tests,0)===r.trial.tests)))
 export type PreviewReport=typeof previewReport.Type
 const digest=S.String.check(S.isPattern(/^[0-9a-f]{64}$/))
 export const reuseResult=S.Literals(['restored','unavailable','inputs changed','expired','invalid'])
