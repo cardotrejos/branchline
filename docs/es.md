@@ -2,19 +2,40 @@
 
 Branchline reúne los PR, las pruebas fallidas y los despliegues de tus repositorios personales de GitHub. El panel se actualiza en Cloudflare aunque apagues tu computador.
 
-Elige una de las dos rutas. Necesitas una cuenta de Cloudflare con Workers y un subdominio workers.dev, además de una cuenta personal de GitHub. El consumo se rige por los límites y precios de tus proveedores.
+## Seguir un PR desde la terminal o un agente
 
-## Con Node.js 24 y npm
+Con Node.js 24, inicia sesión con `gh auth login` o usa un token personal en `GH_TOKEN`. Para seguir un PR no necesitas Cloudflare.
 
 ```sh
-npx https://github.com/cardotrejos/branchline/releases/download/v0.1.0/create-branchline.tgz
+npx https://github.com/cardotrejos/branchline/releases/download/v0.2.0/create-branchline.tgz watch OWNER/REPO#123 --until checks --json
+```
+
+Para tener el comando `branchline` disponible en la terminal, instala el paquete una vez.
+
+```sh
+npm install --global https://github.com/cardotrejos/branchline/releases/download/v0.2.0/create-branchline.tgz
+branchline watch PR-123 --until review --timeout 15m
+```
+
+Usa `PR-123` dentro de un repositorio de GitHub o agrega `--repo OWNER/REPO`. Puedes esperar un cambio, el resultado de CI, una revisión nueva, una aprobación nueva sobre el commit actual o la fusión del PR. Usa `--follow` para seguir recibiendo cambios.
+
+Si GitHub Event Streams no está disponible, Branchline consulta la API REST cada 30 segundos. Puedes forzar este modo con `--poll`. El código de salida es 0 si se cumple la condición, 1 si hay un error, 2 si CI falla o se cancela, 3 si se cierra el PR antes de tiempo y 8 si vence el plazo. [Guía para agentes](watch.md)
+
+## Instalar el panel
+
+Elige una de las dos rutas. Necesitas una cuenta de Cloudflare con Workers y un subdominio workers.dev, además de una cuenta personal de GitHub. El consumo se rige por los límites y precios de tus proveedores.
+
+### Con Node.js 24 y npm
+
+```sh
+npx https://github.com/cardotrejos/branchline/releases/download/v0.2.0/create-branchline.tgz
 ```
 
 Inicia sesión en Cloudflare. Revisa la cuenta seleccionada y el plan antes de confirmar. El instalador crea el Worker **branchline-oss**, comprueba el acceso privado y abre el panel. Guarda una copia cifrada de la carpeta de esa cuenta en `~/.branchline-oss/`.
 
 Agrega `--check` para comprobar el paquete sin conectarte a Cloudflare, `--plan` para ver el plan o `--open --code` para obtener un código nuevo de dos minutos. Para actualizar, ejecuta el comando de la nueva versión con el mismo perfil.
 
-## Desde el navegador
+### Desde el navegador
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cardotrejos/branchline/tree/main/deploy)
 

@@ -56,7 +56,7 @@ runCli(Effect.scoped(Effect.gen(function*(){
   const runtime=['alchemy','@alchemy.run/cloudflare','cf','@cloudflare/workers-auth','jose','effect','@effect/platform-node']
   yield* write(site+'/package.json',JSON.stringify({...common,name:'branchline-studio',private:true}))
   yield* write(cli+'/package.json',JSON.stringify({...common,name:'branchline-installer',engines:{node:'>=24'},
-    bin:{'create-branchline':'cli.mjs'},dependencies:Object.fromEntries(runtime.map(name=>[name,deps[name]]))},null,2))
+    bin:{branchline:'cli.mjs','create-branchline':'cli.mjs'},dependencies:Object.fromEntries(runtime.map(name=>[name,deps[name]]))},null,2))
   yield* io(()=>build({entryPoints:['scripts/install.ts'],outfile:cli+'/cli.mjs',platform:'node',target:'node24',
     packages:'external',format:'esm',bundle:true,banner:{js:'#!/usr/bin/env node'}}))
   const installer=yield* archive(cli,output+'/create-branchline.tgz')

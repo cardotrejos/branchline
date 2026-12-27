@@ -14,8 +14,12 @@ import {openWorkspace} from './open-workspace.ts'
 import {attempt,capture,childExit,io,missing,required,runCli,stateDir} from './runtime.ts'
 import {accountId,manifest,options,validateOrigin} from './installer-options.ts'
 import {releaseDigest} from './artifact.ts'
+import {watchCli} from './watch.ts'
 
 const help=`Branchline · Personal GitHub dashboard
+
+branchline watch <PR> [options]   Watch a personal GitHub pull request locally
+branchline watch --help           Show agent goals, flags and exit codes
 
 Run with no options to install or update branchline-oss on Cloudflare.
   --check          Check the bundled files offline and exit
@@ -75,6 +79,7 @@ const enter=(path:string)=>Effect.acquireRelease(attempt(()=>{
 const readOrigin=()=>io(signal=>readFile(join(stateDir,'origin'),{encoding:'utf8',signal})).pipe(
   Effect.map(value=>value.trim()),Effect.catchIf(missing,()=>Effect.succeed(undefined)))
 const cli=Effect.gen(function*(){
+  if(process.argv[2]==='watch')return yield* watchCli(process.argv.slice(3),new URL('./.output/worker/engine.wasm',import.meta.url))
   const flags=yield* options(process.argv.slice(2))
   if(flags.help)return yield* Console.log(help)
   yield* required(Number(process.versions.node.split('.')[0])>=24,'Install Node.js 24 or later.')

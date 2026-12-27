@@ -2,6 +2,10 @@
 
 Start from a clean clone with Node.js 24, npm, Git and Chromium. Run the commands in the [README](README.md) before opening a pull request. Please use synthetic repositories and redact account details in screenshots.
 
+## Public upstream
+
+Develop shared CLI, policy and dashboard changes here first. Keep them in commits that a private installation can apply independently of public release packaging. Test the public revision, then port it downstream and record the source commit. Downstream installations retain their own configuration, private integrations and keys. Never merge a private repository's history into this project.
+
 ## Development
 
 - Use Effect for TypeScript, including test and infrastructure boundaries. See [AGENTS.md](AGENTS.md).

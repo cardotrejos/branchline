@@ -4,6 +4,16 @@ Find a failing check, the pull request it belongs to and the latest deployment a
 
 [Guía en español](docs/es.md) · [Installation and recovery](docs/install.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
+## Watch a pull request from a terminal or agent
+
+Use Node.js 24 and a personal GitHub sign-in with `gh auth login` or `GH_TOKEN`. This local command runs independently of Cloudflare.
+
+```sh
+npx https://github.com/cardotrejos/branchline/releases/download/v0.2.0/create-branchline.tgz watch OWNER/REPO#123 --until checks --json
+```
+
+After a [global installation](docs/watch.md), run `branchline watch PR-123` from a GitHub checkout. GitHub Event Streams delivers change notifications when available. Branchline automatically switches to REST if your account lacks preview access. [Watch goals, exit codes and agent examples](docs/watch.md)
+
 ## Install
 
 Choose one path per workspace. Both ship the same dashboard, Worker and compiled Blood policy. You need a personal GitHub account with repositories you own and a Cloudflare account with Workers and a workers.dev subdomain.
@@ -13,12 +23,12 @@ Choose one path per workspace. Both ship the same dashboard, Worker and compiled
 Use Node.js 24 and npm. No Git clone, Blood compiler, browser test tools or global Cloudflare CLI required.
 
 ```sh
-npx https://github.com/cardotrejos/branchline/releases/download/v0.1.0/create-branchline.tgz
+npx https://github.com/cardotrejos/branchline/releases/download/v0.2.0/create-branchline.tgz
 ```
 
 Approve Cloudflare sign-in, select your account and review the plan before confirming. The installer uses Alchemy to create **branchline-oss**. It checks private access and opens your browser. Back up the account folder under `~/.branchline-oss/` securely.
 
-Append `--check` to verify the package offline after download, `--plan` to preview changes, or `--open --code` to get a one-time code on a machine without a desktop. [Release files and checksums](https://github.com/cardotrejos/branchline/releases/tag/v0.1.0)
+Append `--check` to verify the package offline after download, `--plan` to preview changes, or `--open --code` to get a one-time code on a machine without a desktop. [Release files and checksums](https://github.com/cardotrejos/branchline/releases/tag/v0.2.0)
 
 ### From your browser
 
