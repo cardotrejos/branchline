@@ -8,6 +8,7 @@ import {currentDeployment,projectAddress,projectSettings,managedProject,soleVers
 import module from '../shared/engine.wasm'
 import {rpc} from './common'
 import {withBuildLease} from './project-lease'
+import {projectCommandDetail} from './project-output'
 import {inspectSeal} from './seals'
 import {PipelineError,fail,requireCI,workspace,tools,cleanEnv,decode,messageFor,execute,rpcData} from './container'
 import type {RunnerEnv} from './runner'
@@ -70,11 +71,9 @@ const command=Effect.fn('ci.project.command')(function*(c:Container,run:ProjectT
     'log=$(mktemp) || exit 2; sh -ec "$1" >"$log" 2>&1; code=$?; tail -c 8192 "$log"; rm -f "$log"; exit "$code"',
     'branchline',cmd],{cwd,env:{...cleanEnv,CI:'true',COREPACK_ENABLE_DOWNLOAD_PROMPT:'0',GOTELEMETRY:'off',
     PATH:'/usr/local/bin:/usr/bin:/bin:/home/node/go/bin'}})
-  const metrics=result.stdout.split(/[\r\n]+/).map(s=>s.trim()).filter(s=>
-    /^(?:# (?:pass|fail|tests|suites) \d+|\d+ (?:passed|failed|tests)|(?:TS|ERR_PNPM_)[A-Z0-9_]+)$/.test(s))
-  yield* requireCI(result.ok,'Command exited with code '+result.code+'. '+cmd.slice(0,340)+
-    (metrics.length?' · '+metrics.slice(-3).join(' · '):''))
-  return [cmd,...metrics.slice(-3)].join(' · ').slice(0,500)
+  const detail=projectCommandDetail(cmd,result)
+  yield* requireCI(result.ok,detail)
+  return detail
 })
 const pack=Effect.fn('ci.project.seal')(function*(c:Container,run:ProjectTicket){
   const output=yield* execute(c,['node','--import','tsx','scripts/runner/project-pack.ts'],
