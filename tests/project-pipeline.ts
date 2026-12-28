@@ -106,8 +106,9 @@ suite(Effect.scoped(Effect.gen(function*(){
   const artifact='7'.repeat(64)
   const promote=(id:string)=>send({kind:'promote',id,artifact})
   const stepJob=(id:string,i:number,state:Job['state'])=>send({kind:'step',id,job:{
-    name:projectStages('static')[i],state,duration:state==='running'?null:1,steps:[]}})
-  const confirm=Effect.fn('test.jobs')(function*(run:ProjectTicket,fail=-1){
+    name:projectStages('static')[i],state,duration:state==='running'?null:1,steps:[],
+    ...(state==='failed'?{detail:'Required test failed.'}:{})}})
+  const confirm=Effect.fn('test.jobs')(function*(run:ProjectTicket,fail=-1,deliverStop=true){
     for(let i=0;i<6;i++){
       assert.equal((yield* stepJob(run.id,i,'running')).status,'ok')
       if(i===0){
@@ -122,7 +123,7 @@ suite(Effect.scoped(Effect.gen(function*(){
       }
       assert.equal((yield* stepJob(run.id,i,i===fail?'failed':'passed')).status,'ok')
       if(i===fail){
-        yield* send({kind:'stop',id:run.id,reason:'Required test failed.'})
+        if(deliverStop)yield* send({kind:'stop',id:run.id,reason:'Required test failed.'})
         return
       }
     }
@@ -137,7 +138,16 @@ suite(Effect.scoped(Effect.gen(function*(){
   assert.equal(self.status,'claimed')
   assert.equal((yield* send({kind:'stop',id:self.ticket!.id,reason:'Wrong queue'})).status,'rejected')
   yield* production({kind:'stop',id:self.ticket!.id,reason:'Test complete'})
-  yield* confirm(firstRun,2)
+  // A controller can disappear after the builder reported its failed job.
+  // The next poll must release the slot without a second terminal message.
+  yield* confirm(firstRun,2,false)
+  assert.equal((yield* claim()).status,'idle')
+  assert.equal((yield* send({kind:'lease',id})).status,'rejected')
+  assert.equal((yield* send({kind:'stop',id,reason:'Late stop.'})).status,'rejected')
+  const failed=checkArchive(yield* admin(origin,'/admin/export')).runs.find(r=>r.id===id)!
+  assert.equal(failed.state,'failed')
+  assert.equal(failed.jobs?.[2].detail,'Required test failed.')
+  assert.deepEqual(failed.jobs?.map(job=>job.state),['passed','passed','failed','skipped','skipped','skipped'])
   assert.equal((yield* promote(id)).status,'rejected')
   assert.equal((yield* catalog()).pipeline?.latest?.state,'failed')
   const retry=decoded(yield* post({...manual,retryOf:id},202))

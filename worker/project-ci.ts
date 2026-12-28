@@ -486,7 +486,12 @@ export class ProjectStudio extends GithubStudio {
     })
     if(!this.ciApp())return idle
     const running=this.nativeRuns().find(r=>r.source==='branchline'&&r.state==='running')
-    if(running&&leaseAge(running)>=leaseSeconds*1000){
+    // The builder reports each result directly. If the controller disappeared
+    // before sending stop, an accepted failure is already conclusive. Never
+    // infer success or settle a reserved deployment from a progress report.
+    if(running&&!running.intent&&!running.artifact&&running.jobs?.some(job=>job.state==='failed')){
+      this.ctx.storage.transactionSync(()=>this.stopProject(running,'A required project check failed.'))
+    }else if(running&&leaseAge(running)>=leaseSeconds*1000){
       this.ctx.storage.transactionSync(()=>this.stopProject(running,'Cloud runner lease expired. Review the target before retrying.'))
     }
     yield* this.reconcileBatch()
