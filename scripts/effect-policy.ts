@@ -10,7 +10,7 @@ const runners=new Map([
   ['scripts/runtime.ts',new Set(['runMain'])],
   ['src/runtime.ts',new Set(['runCallback','runSync'])],
   ['worker/runtime.ts',new Set(['runPromise'])],
-  ['playwright.config.ts',new Set(['runSync'])],
+  ['e2e.config.ts',new Set(['runSync'])],
   ['tests/runtime.ts',new Set(['runPromise','runMain'])]
 ])
 const bridges=new Set(['io','browser','rpc','tryPromise','promise','step'])

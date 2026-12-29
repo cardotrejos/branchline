@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Result from 'effect/Result'
 import {strict as assert} from 'node:assert'
 
-// Node's test runner and Playwright expect a promise from a test callback.
+// Node's test runner and e2e expect a promise from a test callback.
 export const suite=<A,E>(program:Effect.Effect<A,E>)=>NodeRuntime.runMain(program)
 export const run=<A,E>(program:Effect.Effect<A,E>)=>Effect.runPromise(program)
 export const step=<A>(invoke:(signal:AbortSignal)=>PromiseLike<A>)=>Effect.tryPromise({

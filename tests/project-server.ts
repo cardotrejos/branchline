@@ -21,7 +21,8 @@ export const projectServer=Effect.fn('test.projectServer')(function*(withRunner=
   const directory=yield* Effect.acquireRelease(step(()=>mkdtemp(join(tmpdir(),'branchline-project-'))),
     dir=>step(()=>rm(dir,{recursive:true,force:true,maxRetries:3})).pipe(Effect.orDie))
   process.env.BRANCHLINE_HOME=join(directory,'profile')
-  const {admin,publicValue,privatePath}=yield* step(()=>import('../scripts/owner.ts'))
+  const {ownerAt}=yield* step(()=>import('../scripts/owner.ts'))
+  const {admin,publicValue,privatePath}=ownerAt(join(directory,'profile'))
   assert.ok(privatePath.startsWith(directory+'/'))
   const key=yield* publicValue()
   const provider=yield* githubProvider()

@@ -1,7 +1,8 @@
 import * as Effect from 'effect/Effect'
 import {strict as assert} from 'node:assert'
-import {chromium} from '@playwright/test'
-import {existsSync} from 'node:fs'
+import {launch} from '@e2e-dev/core'
+import {web} from '@e2e-dev/web/engine'
+import {surface} from './web.ts'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -36,15 +37,15 @@ const summary=(samples:number[])=>{
 // failing job and confirm recovery. No credentials or real repositories.
 const visibility=Effect.fn('measure.visibility')(function*(home:string){
   const f=yield* localServer(home)
-  const browser=yield* Effect.acquireRelease(step(()=>chromium.launch({channel:existsSync('/Applications/Google Chrome.app')?'chrome':undefined})),b=>step(()=>b.close()).pipe(Effect.orDie))
-  const context=yield* step(()=>browser.newContext({viewport:{width:1440,height:950},reducedMotion:'reduce'}))
-  const page=yield* step(()=>context.newPage())
-  page.setDefaultTimeout(5000)
-  const cdp=yield* step(()=>context.newCDPSession(page))
-  yield* step(()=>cdp.send('Network.enable'))
+  const context=yield* Effect.acquireRelease(step(()=>launch(web({app:{url:f.origin},
+    viewport:{width:1440,height:950},reducedMotion:'reduce'}),{timeout:5000})),b=>step(()=>b.dispose()).pipe(Effect.orDie))
+  const {screen}=context
   const errors:string[]=[],requests:string[]=[]
-  page.on('request',req=>requests.push(new URL(req.url()).pathname))
-  page.on('pageerror',e=>errors.push(e.name))
+  screen.errors.subscribe(e=>errors.push(e.name))
+  // Poll in the page so the latency measurement still spans two visible frames.
+  const frames=(predicate:string,arg=0)=>step(()=>screen.evaluate<boolean,number>(
+    'arg => new Promise((resolve,reject)=>{const end=performance.now()+5000;'+
+    'function check(){if(('+predicate+')(arg))resolve(true);else if(performance.now()>=end)reject(Error("Frame deadline"));else requestAnimationFrame(check)}check()})',arg))
   let number=0
   const base=Date.now()-120000
   const stamp=(n:number)=>new Date(base+n*1000).toISOString()
@@ -60,42 +61,45 @@ const visibility=Effect.fn('measure.visibility')(function*(home:string){
     yield* f.admin(f.origin,'/admin/import',sample)
     if(number===0){
       const ticket=yield* f.admin<{code:string}>(f.origin,'/admin/ticket')
-      yield* step(()=>page.goto(f.origin))
-      yield* step(()=>page.getByLabel('One-time code').fill(ticket.code))
-      yield* step(()=>page.getByRole('button',{name:'Continue'}).click())
-      yield* step(()=>page.waitForFunction(()=>document.querySelector('.sync')?.getAttribute('title')?.includes('Live dashboard')))
+      yield* step(()=>screen.navigate(f.origin))
+      const cdp=surface(context).page()
+      cdp.on<{request:{url:string}}>('Network.requestWillBeSent',({request})=>requests.push(new URL(request.url).pathname))
+      yield* step(()=>cdp.send('Network.enable'))
+      yield* step(()=>screen.getByLabel('One-time code').fill(ticket.code))
+      yield* step(()=>screen.getByRole('button',{name:'Continue'}).tap())
+      yield* frames(`()=>document.querySelector('.sync')?.getAttribute('title')?.includes('Live dashboard')`)
       yield* step(()=>cdp.send('Network.emulateNetworkConditionsByRule',{offline:false,matchedNetworkConditions:[
         {urlPattern:'',latency:75,downloadThroughput:1250000,uploadThroughput:1250000}]}))
     }
-    yield* step(()=>page.waitForFunction(n=>document.querySelectorAll('.project-select option').length===n+1,projects))
+    yield* frames(`n=>document.querySelectorAll('.project-select option').length===n+1`,projects)
     const times:number[]=[],encoded:number[]=[],decoded:number[]=[]
     for(let i=-2;i<20;i++){
       const k=++number
-      yield* step(()=>page.evaluate(()=>performance.clearResourceTimings()))
+      yield* step(()=>screen.evaluate(()=>{performance.clearResourceTimings();return true}))
       const start=performance.now()
       yield* publish(k)
-      yield* step(()=>page.waitForFunction(id=>{
+      yield* frames(`id=>{
         const first=document.querySelector('.queue-row .subject b')
         const bounds=first?.getBoundingClientRect()
         if(first?.textContent!=='Build '+id||!bounds||bounds.width<1||bounds.top<0||bounds.bottom>innerHeight)return false
         if(document.documentElement.dataset.observed===String(id))return true
         document.documentElement.dataset.observed=String(id)
         return false
-      },k,{polling:'raf'}))
+      }`,k)
       const elapsed=performance.now()-start
-      const sizes=yield* step(()=>page.evaluate(()=>{
+      const sizes=yield* step(()=>screen.evaluate(()=>{
         const list=(performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter(r=>r.name.includes('/api/overview'))
-        return [list.at(-1)?.encodedBodySize,list.at(-1)?.decodedBodySize]
+        return [list.at(-1)?.encodedBodySize??0,list.at(-1)?.decodedBodySize??0]
       }))
       if(i>=0){times.push(elapsed);encoded.push(sizes[0]||0);decoded.push(sizes[1]||0)}
     }
     const k=number
-    yield* step(()=>page.locator('.queue-row').first().focus())
-    yield* step(()=>page.keyboard.press('Enter'))
-    yield* step(()=>page.getByRole('dialog').getByText('Integration '+k,{exact:true}).waitFor())
-    yield* step(()=>page.keyboard.press('Escape'))
+    yield* step(()=>screen.locator('.queue-row').first().focus())
+    yield* step(()=>screen.keyboard.press('Enter'))
+    yield* step(()=>screen.getByRole('dialog').getByText('Integration '+k,{exact:true}).waitFor())
+    yield* step(()=>screen.keyboard.press('Escape'))
     yield* publish(++number,true)
-    yield* step(()=>page.waitForFunction(()=>!Array.from(document.querySelectorAll('.subject b')).some(b=>b.textContent?.startsWith('Build '))))
+    yield* frames(`()=>!Array.from(document.querySelectorAll('.subject b')).some(b=>b.textContent?.startsWith('Build '))`)
     console.log('Live updates',projects,runs,{milliseconds:summary(times),encodedBytes:summary(encoded),decodedBytes:summary(decoded)})
     assert.ok(summary(times).p95<1000,'A confirmed write should reach a visible queue in under one second.')
     assert.ok(encoded.every(n=>n>0&&n<4096),'Repeated updates should reuse the project directory.')
