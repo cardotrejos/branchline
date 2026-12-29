@@ -28,7 +28,8 @@ export const localServer=Effect.fn('test.localServer')(function*(identityDirecto
     dir=>step(()=>rm(dir,{force:true,recursive:true,maxRetries:3})).pipe(Effect.orDie))
   const identity=identityDirectory??directory
   process.env.BRANCHLINE_HOME=join(identity,'profile')
-  const {admin,publicValue,verifyPrivacy,privatePath}=yield* step(()=>import('../scripts/owner.ts'))
+  const {ownerAt,verifyPrivacy}=yield* step(()=>import('../scripts/owner.ts'))
+  const {admin,publicValue,privatePath}=ownerAt(join(identity,'profile'))
   assert.ok(privatePath.startsWith(identity+'/'))
   const port=yield* freePort
   const origin='http://127.0.0.1:'+port

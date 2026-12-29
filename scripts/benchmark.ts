@@ -23,7 +23,7 @@ export const benchmark=Effect.fn('ci.benchmark')(function*(engine:Engine,args:st
   const expected=yield* listCases()
   const proof=casesDigest(expected)
   const warm=yield* measure(engine,'baseline',expected,undefined,json)
-  yield* required(warm.passed&&warm.coverage,'Warm-up failed. Check the preview and Playwright inventory.')
+  yield* required(warm.passed&&warm.coverage,'Warm-up failed. Check the preview and e2e inventory.')
   const estimates=weights
   const preflight=yield* measure(engine,'balanced',expected,estimates,json)
   yield* required(preflight.passed&&preflight.coverage,'The split did not pass every required test exactly once.')

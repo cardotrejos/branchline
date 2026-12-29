@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto'
-import {mkdtemp,readFile,rm} from 'node:fs/promises'
-import {tmpdir} from 'node:os'
+import {mkdir,mkdtemp,readFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
@@ -40,26 +39,24 @@ export function withBrowserWorkers(lanes:readonly Group[][]){
   const extra=lanes.findIndex(lane=>lane.length>1&&lane.every(browser))
   return lanes.map((lane,index)=>({lane,workers:index===extra?2 as const:1 as const}))
 }
-const testRow=S.Struct({projectName:S.Literals(browserProjects),expectedStatus:S.String,status:S.String,
-  results:S.Array(S.Struct({status:S.String,duration:S.Number,retry:S.Number}))})
-const listing=S.Struct({suites:S.Array(S.Unknown),errors:S.optional(S.Array(S.Unknown).check(S.isMaxLength(0)))})
-const section=S.Struct({suites:S.optional(S.Array(S.Unknown)),specs:S.Array(S.Struct({
-  id:S.NonEmptyString,tests:S.Array(testRow)}))})
+const listing=S.Struct({pairs:S.Array(S.Struct({
+  id:S.NonEmptyString,target:S.Literals(browserProjects),disposition:S.Literal('run')
+}))})
+const report=S.Struct({schemaVersion:S.Literal('report-1'),run:S.Struct({
+  status:S.String,exitCode:S.Number,results:S.Array(S.Struct({
+    id:S.NonEmptyString,targetId:S.Literals(browserProjects),status:S.String,selected:S.Boolean,
+    attempts:S.Array(S.Struct({index:S.Number,status:S.String,durationMs:S.Number,cleanup:S.String}))
+  }))
+})})
 export type Case={id:string;project:Project;ms:number;ok:boolean}
 export function readCases(raw:string):Case[]{
-  const root=S.decodeUnknownSync(listing)(JSON.parse(raw))
-  const rows:Case[]=[]
-  const queue=root.suites.slice()
-  while(queue.length){
-    const group=S.decodeUnknownSync(section)(queue.shift())
-    queue.push(...(group.suites??[]))
-    for(const spec of group.specs)for(const t of spec.tests){
-      const first=t.results[0]
-      rows.push({id:t.projectName+'/'+spec.id,project:t.projectName,ms:first?.duration??0,
-        ok:t.status==='expected'&&t.expectedStatus==='passed'&&t.results.length===1&&first.status==='passed'&&first.retry===0})
-    }
-  }
-  return rows
+  const {run}=S.decodeUnknownSync(report)(JSON.parse(raw))
+  return run.results.filter(row=>row.selected).map(row=>{
+    const first=row.attempts[0]
+    return {id:row.targetId+'/'+row.id,project:row.targetId,ms:first?.durationMs??0,
+      ok:run.exitCode===0&&run.status==='passed'&&row.status==='passed'&&row.attempts.length===1&&
+        first.index===0&&first.status==='passed'&&first.cleanup==='complete'}
+  })
 }
 export const casesDigest=(rows:readonly Case[])=>createHash('sha256').update(JSON.stringify(rows.map(r=>r.id).sort())).digest('hex')
 export function sameCases(expected:readonly Case[],actual:readonly Case[]){
@@ -67,25 +64,28 @@ export function sameCases(expected:readonly Case[],actual:readonly Case[]){
   return !!ids.size&&expected.length===ids.size&&actual.length===ids.size&&actual.every(row=>row.ok&&ids.delete(row.id))
 }
 export const listCases=Effect.fn('preview.discover')(function*(){
-  const raw=yield* capture('node_modules/.bin/playwright',['test','--list','--forbid-only','--reporter=json'])
-  const rows=yield* attempt(()=>readCases(raw))
+  const raw=yield* capture('node_modules/.bin/e2e',['list','--reporter=json'],undefined,{CI:'true'})
+  const rows=yield* attempt(()=>S.decodeUnknownSync(listing)(JSON.parse(raw)).pairs.map(pair=>({
+    id:pair.target+'/'+pair.id,project:pair.target,ms:0,ok:false})))
   yield* required(browserProjects.every(project=>rows.some(t=>t.project===project))&&new Set(rows.map(t=>t.id)).size===rows.length,
-    'Review missing or duplicated Playwright projects before distributing the suite.')
+    'Review missing or duplicated e2e targets before distributing the suite.')
   return rows
 })
 type Measure={name:Suite;projects:Project[];rows:Case[];state:'failed'|'passed';startMs:number;readyMs:number;elapsedMs:number}
 export const measure=Effect.fn('preview.measure')(function*(engine:Engine,mode:Mode,expected:readonly Case[],
     estimates:Weights=weights,silent=false){
-  const root=yield* Effect.acquireRelease(io(()=>mkdtemp(join(tmpdir(),'branchline-shards-'))),
+  yield* io(()=>mkdir('.e2e',{recursive:true}))
+  const root=yield* Effect.acquireRelease(io(()=>mkdtemp(join('.e2e','shards-'))),
     dir=>io(()=>rm(dir,{force:true,recursive:true})).pipe(Effect.orDie))
   const epoch=Date.now(),begin=performance.now(),now=()=>Math.round(performance.now()-begin)
   const launch=Effect.fn('preview.launch')(function*(name:Suite,projects:Project[]=[],lane=0,workers:1|2=1){
     const startMs=now()
-    const path=join(root,'tests-'+lane+'.json')
-    const args=name==='test:e2e'?['--','--forbid-only','--workers='+workers,'--reporter=line,json','--output='+join(root,'out-'+lane),
-      ...(mode==='baseline'?[]:projects.map(p=>'--project='+p))]:[]
+    const output=join(root,'out-'+lane)
+    const path=join(output,'report.json')
+    const args=name==='test:e2e'?['--','--workers='+workers,'--reporter=line','--output='+output,
+      ...(mode==='baseline'?[]:projects.map(p=>'--target='+p))]:[]
     const ok=yield* childExit('npm',['run',name,...args],{timeout:220_000,stdio:silent?'ignore':'inherit',
-      env:{...process.env,...(projects.length?{PLAYWRIGHT_JSON_OUTPUT_FILE:path,PLAYWRIGHT_JSON_ONLY_FAILURES:'0'}:{})}
+      env:{...process.env,...(projects.length?{CI:'true'}:{})}
     }).pipe(Effect.match({onFailure:()=>false,onSuccess:r=>r.code===0}))
     const rows=projects.length?yield* io(signal=>readFile(path,{encoding:'utf8',signal})).pipe(Effect.flatMap(raw=>attempt(()=>readCases(raw))),
       Effect.orElseSucceed(()=>[] as Case[])):[]

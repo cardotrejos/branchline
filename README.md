@@ -58,7 +58,7 @@ Cloudflare quotas, billing and GitHub API limits apply. Check [Workers limits](h
 
 ```sh
 npm ci
-npx playwright install chromium
+npx --no-install e2e-web install chromium
 npm run check
 npm run verify
 npm run dev

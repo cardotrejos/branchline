@@ -2,7 +2,7 @@ import {strict as assert} from 'node:assert'
 import {test} from 'node:test'
 import {readFileSync} from 'node:fs'
 import * as Effect from 'effect/Effect'
-import config from '../playwright.config.ts'
+import config from '../e2e.config.ts'
 import {createEngine} from '../shared/engine.ts'
 import {browserProjects} from '../shared/model.ts'
 import {withBrowserWorkers,casesDigest,sameCases,readCases,schedule,weights,listCases,previewMode} from '../scripts/distribute.ts'
@@ -22,14 +22,15 @@ test('Blood assigns every preview group once and adjusts to measured durations',
 })))
 
 test('the comparison rejects missing, duplicate, skipped, retried or broken cases',()=>run(Effect.sync(()=>{
-  const fixture=(retry=0,status='passed')=>readCases(JSON.stringify({suites:[{specs:[],suites:[{specs:[
-    {id:'abc',tests:[{projectName:'pipeline',status:'expected',expectedStatus:'passed',results:[{status,duration:5,retry}]}]},
-    {id:'other',tests:[{projectName:'dashboard',status:'expected',expectedStatus:'passed',results:[{status:'passed',duration:7,retry:0}]}]}
-  ]}]}]}))
+  const fixture=(retry=0,status='passed',cleanup='complete')=>readCases(JSON.stringify({
+    schemaVersion:'report-1',run:{status:'passed',exitCode:0,results:[
+      {id:'abc',targetId:'pipeline',selected:true,status,attempts:[{status,durationMs:5,index:retry,cleanup}]},
+      {id:'other',targetId:'dashboard',selected:true,status:'passed',attempts:[{status:'passed',durationMs:7,index:0,cleanup:'complete'}]}
+    ]}}))
   const rows=fixture()
   assert.equal(casesDigest(rows),casesDigest(rows.slice().reverse()))
   assert.ok(sameCases(rows,rows.slice().reverse()))
-  for(const actual of [rows.slice(1),[rows[0],rows[0]],fixture(1),fixture(0,'skipped'),fixture(0,'failed'),[],
+  for(const actual of [rows.slice(1),[rows[0],rows[0]],fixture(1),fixture(0,'skipped'),fixture(0,'failed'),fixture(0,'passed','failed'),[],
     [...rows,rows[0]],[{...rows[0],id:'replaced'},rows[1]]])assert.ok(!sameCases(rows,actual))
   assert.ok(!sameCases([],[]))
 })))
@@ -51,8 +52,8 @@ test('only independent projects share the extra browser worker',()=>run(Effect.s
   assert.deepEqual(budgets(['test:github','dashboard','github'],['pipeline'],[]),[1,1,1])
   assert.deepEqual(budgets(['project-ci','sign-in'],['dashboard','github'],['test:integration','test:github']),[2,1,1])
   assert.equal(config.workers,1)
-  assert.deepEqual(config.projects?.map(p=>p.name).sort(),[...browserProjects].sort())
-  assert.ok(config.projects?.every(p=>p.workers===1))
+  assert.deepEqual(config.targets?.map(p=>p.name).sort(),[...browserProjects].sort())
+  assert.ok(config.targets?.every(p=>p.fullyParallel===false))
 })))
 
 test('normal previews use the calibrated plan and keep a one-worker control',()=>run(Effect.sync(()=>{

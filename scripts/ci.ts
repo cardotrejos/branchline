@@ -38,7 +38,7 @@ const inventory=Effect.fn('ci.inventory')(function*(){
 const inputs=Effect.fn('ci.inputs')(function*(){
   const commit=yield* git('rev-parse','--verify','HEAD').pipe(Effect.orElseSucceed(()=>''))
   const names=yield* git('ls-files','-z','--cached','--others','--exclude-standard','--',
-    'blood','scripts','runner','infra','alchemy.run.ts','worker','shared','src','tests','public','index.html','tsconfig.json','package.json','package-lock.json','cloudflare','vite.config.ts','playwright.config.ts')
+    'blood','scripts','runner','infra','alchemy.run.ts','worker','shared','src','tests','public','index.html','tsconfig.json','package.json','package-lock.json','cloudflare','vite.config.ts','e2e.config.ts')
   const hash=createHash('sha256').update(JSON.stringify([commit,process.version,process.platform,process.arch,previewMode(args),steps,workflows.verify]))
   for(const name of names.split('\0').filter(Boolean).sort()){
     hash.update(name+'\0')

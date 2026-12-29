@@ -14,7 +14,7 @@ export class PipelineError extends Error {}
 export const requireCI=(value:unknown,message:string)=>value?Effect.void:fail(message)
 export const workspace='/workspace/source'
 export const tools='/opt/release'
-export const cleanEnv={CI:'true',HOME:'/home/node',LANG:'C.UTF-8',PLAYWRIGHT_BROWSERS_PATH:'/opt/chromium',
+export const cleanEnv={CI:'true',HOME:'/home/node',LANG:'C.UTF-8',E2E_BROWSERS_PATH:'/opt/chromium',
   WRANGLER_SEND_METRICS:'false',WRANGLER_HIDE_BANNER:'true',npm_config_cache:'/opt/cache',NO_COLOR:'1'}
 export const decode=(raw:string)=>Effect.try(()=>JSON.parse(raw) as unknown)
 export const messageFor=(cause:Cause.Cause<unknown>)=>{

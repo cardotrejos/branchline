@@ -2,8 +2,9 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Scope from 'effect/Scope'
 import * as S from 'effect/Schema'
-import {test,expect} from '@playwright/test'
-import AxeBuilder from '@axe-core/playwright'
+import {test} from '@e2e-dev/web'
+import {expect} from 'e2e'
+import {audit,captureImage} from './web.ts'
 import {localServer,testDigest} from './local-server.ts'
 import {run,step} from './runtime.ts'
 import {checkArchive,suites,type Dashboard,type Project,type Run} from '../shared/model.ts'
@@ -51,50 +52,49 @@ test.beforeAll(()=>run(Effect.gen(function*(){
   yield* admin(origin,'/admin/restore',backup)
 })))
 test.afterAll(()=>run(Scope.close(lifetime,Exit.void)))
-test.beforeEach(({page})=>run(Effect.gen(function*(){
+test.beforeEach(({screen})=>run(Effect.gen(function*(){
   const {origin,admin}=service
   errors.length=0
-  page.on('pageerror',error=>errors.push(error.message))
+  screen.errors.subscribe(error=>errors.push(error.message))
   const {code}=yield* admin<{code:string}>(origin,'/admin/ticket')
-  yield* step(()=>page.goto(origin+'/project?project='+selfId))
-  yield* step(()=>page.getByLabel('One-time code').fill(code))
-  yield* step(()=>page.getByRole('button',{name:'Continue'}).click())
-  yield* step(()=>expect(page.getByRole('heading',{name:'branchline',exact:true})).toBeVisible())
+  yield* step(()=>screen.navigate(origin+'/project?project='+selfId))
+  yield* step(()=>screen.getByLabel('One-time code',{exact:false}).fill(code))
+  yield* step(()=>screen.getByRole('button',{name:'Continue',exact:false}).tap())
+  yield* step(()=>expect(screen.getByRole('heading',{name:'branchline',exact:true})).toBeVisible())
 })))
 test.afterEach(()=>{expect(errors).toEqual([])})
 
-test('a failed production run keeps its previous release accessible on desktop and phone',({page})=>run(Effect.gen(function*(){
+test('a failed production run keeps its previous release accessible on desktop and phone',({screen,context})=>run(Effect.gen(function*(){
   for(const width of [1440,768,390,320]){
-    yield* step(()=>page.setViewportSize({width,height:844}))
-    yield* step(()=>expect(page.getByText('Failed · Unit tests',{exact:true})).toBeVisible())
-    yield* step(()=>expect(page.getByRole('button',{name:'Run pipeline'})).toBeVisible())
-    expect(yield* step(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth))).toBeLessThanOrEqual(1)
+    yield* step(()=>context.setViewport({width,height:844}))
+    yield* step(()=>expect(screen.getByText('Failed · Unit tests',{exact:true})).toBeVisible())
+    yield* step(()=>expect(screen.getByRole('button',{name:'Run pipeline',exact:false})).toBeVisible())
+    expect(yield* step(()=>screen.evaluate(()=>document.documentElement.scrollWidth-innerWidth))).toBeLessThanOrEqual(1)
   }
-  yield* step(()=>page.getByRole('button',{name:/Latest run #2/}).click())
-  const drawer=page.getByRole('dialog')
-  yield* step(()=>expect(drawer.getByText('A unit test failed.')).toBeVisible())
-  yield* step(()=>expect(drawer.getByRole('button',{name:'Retry pipeline'})).toBeVisible())
-  yield* step(()=>expect(drawer.locator('.profile-repro code')).toHaveText('npm test'))
-  yield* step(()=>expect(drawer.getByRole('button',{name:'Copy reproduction command'})).toBeVisible())
-  yield* step(()=>expect(drawer.locator('.profile-repro')).toContainText('Skipped'))
-  expect(yield* step(()=>drawer.locator('.dialog-scroll').evaluate(el=>el.scrollWidth-el.clientWidth))).toBeLessThanOrEqual(1)
-  yield* step(()=>page.keyboard.press('Escape'))
-  yield* step(()=>page.getByRole('button',{name:/Production aaaaaaaa/}).click())
-  yield* step(()=>expect(drawer.getByText('Branchline CI')).toBeVisible())
+  yield* step(()=>screen.getByRole('button',{name:/Latest run #2/}).tap())
+  const drawer=screen.getByRole('dialog')
+  yield* step(()=>expect(drawer.getByText('A unit test failed.',{exact:false})).toBeVisible())
+  yield* step(()=>expect(drawer.getByRole('button',{name:'Retry pipeline',exact:false})).toBeVisible())
+  yield* step(()=>expect(screen.locator('.profile-repro code',{within:drawer})).toHaveText('npm test'))
+  yield* step(()=>expect(drawer.getByRole('button',{name:'Copy reproduction command',exact:false})).toBeVisible())
+  yield* step(()=>expect(screen.locator('.profile-repro',{within:drawer})).toContainText('Skipped'))
+  expect(yield* step(()=>screen.evaluate(()=>{const el=document.querySelector('dialog[open] .dialog-scroll')!;return el.scrollWidth-el.clientWidth}))).toBeLessThanOrEqual(1)
+  yield* step(()=>screen.keyboard.press('Escape'))
+  yield* step(()=>screen.getByRole('button',{name:/Production aaaaaaaa/}).tap())
+  yield* step(()=>expect(drawer.getByText('Branchline CI',{exact:false})).toBeVisible())
   yield* step(()=>expect(drawer.getByText(version.slice(0,8),{exact:true})).toBeVisible())
-  yield* step(()=>page.keyboard.press('Escape'))
-  yield* step(()=>page.setViewportSize({width:1280,height:880}))
-  yield* step(()=>expect(page.getByRole('dialog')).toHaveCount(0))
-  const violations=(yield* step(()=>new AxeBuilder({page}).include('.project-view').analyze())).violations
+  yield* step(()=>screen.keyboard.press('Escape'))
+  yield* step(()=>context.setViewport({width:1280,height:880}))
+  yield* step(()=>expect(screen.getByRole('dialog')).toHaveCount(0))
+  const violations=(yield* audit(screen,'.project-view')).violations
   expect(violations.map(v=>v.id)).toEqual([])
 })))
 
-for(const event of ['manual','retry'] as const)test('opens the exact '+event+' attempt even if the live update wins',({page})=>run(Effect.gen(function*(){
+for(const event of ['manual','retry'] as const)test('opens the exact '+event+' attempt even if the live update wins',({screen,context})=>run(Effect.gen(function*(){
   // Studio may publish the queued attempt over the socket before the POST
   // returns. Make that order deterministic, without running a real deployment.
-  const drawer=page.getByRole('dialog')
-  const before=yield* step(()=>page.request.get(service.origin+'/api/workspace'))
-  const data:Dashboard=yield* step(()=>before.json())
+  const drawer=screen.getByRole('dialog')
+  const data=yield* step(()=>screen.evaluate<string>("() => fetch('/api/workspace').then(r=>r.text())")).pipe(Effect.map(raw=>JSON.parse(raw) as Dashboard))
   const bad=data.runs.find(r=>r.state==='failed')!
   const retry=event==='retry'
   const queued:Run={...bad,id:'cloud-00000000-0000-4000-8000-000000000003',
@@ -108,69 +108,68 @@ for(const event of ['manual','retry'] as const)test('opens the exact '+event+' a
       {page:'project',project:selfId,offset:0,q:'',period:'',date:'',tab:'runs',status:'',
         focus:focus?S.decodeUnknownSync(selection)(JSON.parse(focus)):null},version)
   }
-  if(retry)yield* step(()=>page.getByRole('button',{name:/Latest run #2/}).click())
-  yield* step(()=>page.route('**/api/checks',route=>run(Effect.gen(function*(){
-    expect(route.request().postDataJSON()).toEqual({projectId:selfId,branch:'main',...(retry?{retryOf:bad.id}:{})})
-    yield* step(()=>page.route('**/api/catalog?*',read=>run(step(()=>read.fulfill({json:view(read.request().url())})))))
-    yield* step(()=>page.evaluate(()=>window.dispatchEvent(new Event('online'))))
-    yield* step(()=>expect(page.getByRole('button',{name:retry?/Next attempt/:/Latest run #3/})).toBeVisible())
-    yield* step(()=>route.fulfill({status:202,json:queued}))
+  if(retry)yield* step(()=>screen.getByRole('button',{name:/Latest run #2/}).tap())
+  yield* step(()=>context.route('**/api/checks',route=>run(Effect.gen(function*(){
+    expect(JSON.parse(route.request.postData!)).toEqual({projectId:selfId,branch:'main',...(retry?{retryOf:bad.id}:{})})
+    yield* step(()=>context.route('**/api/catalog?*',read=>run(step(()=>read.fulfill({body:JSON.stringify(view(read.request.url)),contentType:'application/json'})))))
+    yield* step(()=>screen.evaluate(()=>window.dispatchEvent(new Event('online'))))
+    yield* step(()=>expect(screen.getByRole('button',{name:retry?/Next attempt/:/Latest run #3/})).toBeVisible())
+    yield* step(()=>route.fulfill({status:202,body:JSON.stringify(queued),contentType:'application/json'}))
   }))))
-  yield* step(()=>page.getByRole('button',{name:retry?'Retry pipeline':'Run pipeline'}).click())
+  yield* step(()=>screen.getByRole('button',{name:retry?'Retry pipeline':'Run pipeline'}).tap())
   yield* step(()=>expect(drawer.getByText(/Waiting for a Cloudflare runner/)).toBeVisible())
-  expect(new URL(page.url()).hash).toBe(selectionHash(ref))
-  yield* step(()=>page.keyboard.press('Escape'))
-  yield* step(()=>page.getByRole('button',{name:'View run',exact:true}).click())
+  expect(new URL((yield* step(()=>screen.url()))).hash).toBe(selectionHash(ref))
+  yield* step(()=>screen.keyboard.press('Escape'))
+  yield* step(()=>screen.getByRole('button',{name:'View run',exact:true}).tap())
   yield* step(()=>expect(drawer.getByText('#'+queued.number+' · Attempt '+queued.attempt)).toBeVisible())
 })))
 
-test('profiles compare exact attempts, show suite waits and export local traces',({page})=>run(Effect.gen(function*(){
-  yield* step(()=>page.getByRole('button',{name:/Production aaaaaaaa/}).click())
-  const drawer=page.getByRole('dialog')
-  yield* step(()=>drawer.getByRole('button',{name:/Build, test and deploy/}).click())
-  const profile=drawer.getByRole('region',{name:'Run profile'})
-  yield* step(()=>expect(profile.getByText('GitHub integration')).toBeVisible())
+test('profiles compare exact attempts, show suite waits and export local traces',({screen,context})=>run(Effect.gen(function*(){
+  yield* step(()=>screen.getByRole('button',{name:/Production aaaaaaaa/}).tap())
+  const drawer=screen.getByRole('dialog')
+  yield* step(()=>drawer.getByRole('button',{name:/Build, test and deploy/}).tap())
+  const profile=drawer.getByRole('region',{name:'Run profile',exact:false})
+  yield* step(()=>expect(profile.getByText('GitHub integration',{exact:false})).toBeVisible())
   yield* step(()=>expect(profile).toContainText('11.2s / 7.35s'))
-  yield* step(()=>profile.getByText('Timing breakdown').click())
+  yield* step(()=>profile.getByText('Timing breakdown',{exact:false}).tap())
   for(const name of ['Profile JSON','OTLP trace']){
-    const [download]=yield* Effect.all([step(()=>page.waitForEvent('download')),
-      step(()=>profile.getByRole('button',{name}).click())],{concurrency:2})
-    expect(download.suggestedFilename()).toContain(name==='OTLP trace'?'.otlp.json':'.json')
+    const download=yield* step(()=>context.waitForDownload(()=>profile.getByRole('button',{name}).tap()))
+    expect(download.suggestedFilename).toContain(name==='OTLP trace'?'.otlp.json':'.json')
   }
-  yield* step(()=>profile.getByRole('button',{name:'Compare'}).click())
-  yield* step(()=>expect(profile.getByLabel('Compare against')).toBeVisible())
+  yield* step(()=>profile.getByRole('button',{name:'Compare',exact:false}).tap())
+  yield* step(()=>expect(profile.getByLabel('Compare against',{exact:false})).toBeVisible())
   yield* step(()=>expect(profile).toContainText('Different revisions'))
   for(const theme of ['light','dark']){
-    yield* step(()=>page.locator('html').evaluate((el,value)=>el.setAttribute('data-theme',value),theme))
+    yield* step(()=>screen.evaluate(value=>{document.documentElement.setAttribute('data-theme',value);return true},theme))
     for(const width of [1536,1440,1280,1024,768,390,320]){
-      yield* step(()=>page.setViewportSize({width,height:895}))
-      expect(yield* step(()=>drawer.locator('.dialog-scroll').evaluate(el=>el.scrollWidth-el.clientWidth))).toBeLessThanOrEqual(1)
+      yield* step(()=>context.setViewport({width,height:895}))
+      expect(yield* step(()=>screen.evaluate(()=>{const el=document.querySelector('dialog[open] .dialog-scroll')!;return el.scrollWidth-el.clientWidth}))).toBeLessThanOrEqual(1)
       if(process.env.BRANCHLINE_QA_CAPTURE&&[1440,390].includes(width)){
-        yield* step(()=>profile.evaluate(el=>el.scrollIntoView({block:'start'})))
-        yield* step(()=>drawer.screenshot({path:'.branchline/verification/profile-'+theme+'-'+width+'.png'}))
+        yield* step(()=>screen.evaluate(()=>{document.querySelector('.run-profile')!.scrollIntoView({block:'start'});return true}))
+        yield* captureImage(drawer,'.branchline/verification/profile-'+theme+'-'+width+'.png')
       }
     }
-    expect((yield* step(()=>new AxeBuilder({page}).include('.run-profile').analyze())).violations.map(v=>v.id)).toEqual([])
+    expect((yield* audit(screen,'.run-profile')).violations.map(v=>v.id)).toEqual([])
   }
-  yield* step(()=>profile.getByRole('button',{name:'Close comparison'}).click())
-  yield* step(()=>expect(profile.getByLabel('Compare against')).toHaveCount(0))
-  yield* step(()=>page.keyboard.press('Escape'))
-  yield* step(()=>page.evaluate(link=>{window.location.hash=link},experimentLink))
+  yield* step(()=>profile.getByRole('button',{name:'Close comparison',exact:false}).tap())
+  yield* step(()=>expect(profile.getByLabel('Compare against',{exact:false})).toHaveCount(0))
+  yield* step(()=>screen.keyboard.press('Escape'))
+  yield* step(()=>screen.evaluate(link=>{window.location.hash=link;return true},experimentLink))
   yield* step(()=>expect(profile).toContainText('17 browser cases per pass'))
-  yield* step(()=>expect(profile.locator('.suite-lane.shard')).toHaveCount(2))
+  yield* step(()=>expect(screen.locator('.suite-lane.shard',{within:profile})).toHaveCount(2))
   yield* step(()=>expect(profile).toContainText('dashboard + github + pipeline · 15 tests'))
   for(const width of [320,390,768,1024,1280,1440,1536]){
-    yield* step(()=>page.setViewportSize({width,height:895}))
-    expect(yield* step(()=>drawer.locator('.dialog-scroll').evaluate(el=>el.scrollWidth-el.clientWidth))).toBeLessThanOrEqual(1)
-    expect(yield* step(()=>profile.locator('.suite-lane.shard').evaluateAll(rows=>rows.every(row=>{
+    yield* step(()=>context.setViewport({width,height:895}))
+    expect(yield* step(()=>screen.evaluate(()=>{const el=document.querySelector('dialog[open] .dialog-scroll')!;return el.scrollWidth-el.clientWidth}))).toBeLessThanOrEqual(1)
+    expect(yield* step(()=>screen.evaluate(()=>[...document.querySelectorAll('.run-profile .suite-lane.shard')].every(row=>{
       const icon=row.querySelector('svg')!.getBoundingClientRect()
       const name=row.children[1].getBoundingClientRect()
       return icon.right<name.left&&name.right<row.lastElementChild!.getBoundingClientRect().left
     })))).toBe(true)
     if(process.env.BRANCHLINE_QA_CAPTURE&&[1440,390].includes(width)){
-      yield* step(()=>profile.evaluate(el=>el.scrollIntoView({block:'start'})))
-      yield* step(()=>drawer.screenshot({path:'.branchline/verification/profile-trial-'+width+'.png'}))
+      yield* step(()=>screen.evaluate(()=>{document.querySelector('.run-profile')!.scrollIntoView({block:'start'});return true}))
+      yield* captureImage(drawer,'.branchline/verification/profile-trial-'+width+'.png')
     }
   }
-  expect((yield* step(()=>new AxeBuilder({page}).include('.run-profile').analyze())).violations.map(v=>v.id)).toEqual([])
+  expect((yield* audit(screen,'.run-profile')).violations.map(v=>v.id)).toEqual([])
 })))

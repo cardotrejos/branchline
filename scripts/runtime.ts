@@ -23,9 +23,9 @@ export function runCli<A,E>(program:Effect.Effect<A,E>){
 }
 
 const execute=promisify(execFile)
-export const capture=(command:string,args:string[],maxBuffer=4*1024*1024)=>
+export const capture=(command:string,args:string[],maxBuffer=4*1024*1024,env:NodeJS.ProcessEnv={})=>
   io(signal=>execute(command,args,{encoding:'utf8',maxBuffer,timeout:55_000,signal,
-    env:{...process.env,WRANGLER_HIDE_BANNER:'true',WRANGLER_SEND_METRICS:'false'}})).pipe(
+    env:{...process.env,...env,WRANGLER_HIDE_BANNER:'true',WRANGLER_SEND_METRICS:'false'}})).pipe(
     Effect.map(({stdout})=>stdout))
 
 // npm spawns a shell and test processes. Own the POSIX process group so
